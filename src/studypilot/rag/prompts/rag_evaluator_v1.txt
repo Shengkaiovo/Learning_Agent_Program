@@ -1,0 +1,23 @@
+Evaluate the candidate answer against both the known reference evidence and the passages it cites.
+
+Question:
+{question}
+
+Candidate answer:
+{answer}
+
+Known reference evidence selected before this RAG run:
+{reference_evidence}
+
+Evidence actually cited by the answer:
+{cited_evidence}
+
+Use integer scores from 0 to 4:
+- answer_correctness: factual and logical correctness for the question.
+- completeness: coverage of the important points supported by the reference evidence.
+- citation_support: whether the cited passages support the claims attached to them.
+- reference_alignment: whether the answer agrees with the independently selected reference passage.
+
+Do not reward unsupported background knowledge. A missing passage cannot support a claim. Set
+passed=true exactly when all four scores are at least 3; otherwise set passed=false. Give a short,
+specific reason.

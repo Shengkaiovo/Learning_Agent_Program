@@ -1,0 +1,30 @@
+{"query_id":"sp-ml-001","question":"Why does overfitting happen, and how can regularization reduce it?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"sp-ml-002","question":"How does gradient descent update model parameters to reduce the loss?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"sp-ml-003","question":"What is the difference between L1 and L2 regularization?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"sp-ml-004","question":"What happens to neurons during dropout in a forward and backward pass?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"sp-ml-005","question":"What does batch normalization do during neural network training?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"sp-ml-006","question":"How does backpropagation use the chain rule to compute gradients?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"sp-ml-007","question":"What can happen when the learning rate is set too high?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"sp-ml-008","question":"Why should training, validation, and test data be kept separate?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"sp-ml-009","question":"How do precision and recall differ in binary classification?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"sp-ml-010","question":"How does a convolutional layer extract local features from an image?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"sp-ml-011","question":"How does sequence-to-sequence attention use weights over encoder outputs?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"sp-ml-012","question":"What does overfitting mean for a decision tree?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"sp-prog-001","question":"What is the practical difference between a Python list and a tuple?","domain":"stem","primary_subject":"programming"}
+{"query_id":"sp-prog-002","question":"Why is lookup by key usually fast in a hash table or Python dictionary?","domain":"stem","primary_subject":"programming"}
+{"query_id":"sp-prog-003","question":"Why does a recursive function need a base case?","domain":"stem","primary_subject":"programming"}
+{"query_id":"sp-prog-004","question":"What is the difference between an SQL INNER JOIN and LEFT JOIN?","domain":"stem","primary_subject":"programming"}
+{"query_id":"sp-prog-005","question":"How should exceptions be caught and handled in Python?","domain":"stem","primary_subject":"programming"}
+{"query_id":"sp-prog-006","question":"Why does binary search have logarithmic time complexity?","domain":"stem","primary_subject":"programming"}
+{"query_id":"sp-prog-007","question":"What is the difference between a stack and a queue?","domain":"stem","primary_subject":"programming"}
+{"query_id":"sp-prog-008","question":"How does inheritance allow one class to reuse another class's behavior?","domain":"stem","primary_subject":"programming"}
+{"query_id":"sp-prog-009","question":"What is mocking used for in unit tests?","domain":"stem","primary_subject":"programming"}
+{"query_id":"sp-prog-010","question":"Why should database operations use transactions?","domain":"stem","primary_subject":"programming"}
+{"query_id":"sp-math-001","question":"How does the chain rule differentiate a composition of functions?","domain":"stem","primary_subject":"mathematics"}
+{"query_id":"sp-math-002","question":"What equation defines an eigenvector and eigenvalue of a matrix?","domain":"stem","primary_subject":"mathematics"}
+{"query_id":"sp-math-003","question":"How does Bayes' theorem update a probability after observing evidence?","domain":"stem","primary_subject":"mathematics"}
+{"query_id":"sp-math-004","question":"How can the Hessian matrix be used to classify critical points of a multivariable function?","domain":"stem","primary_subject":"mathematics"}
+{"query_id":"sp-math-005","question":"What does a Poisson random variable count?","domain":"stem","primary_subject":"mathematics"}
+{"query_id":"sp-math-006","question":"What do the parameters n and p mean in a binomial probability mass function?","domain":"stem","primary_subject":"mathematics"}
+{"query_id":"sp-chem-001","question":"Why is fluoride a suitable masking agent for aluminum when analyzing iron?","domain":"stem","primary_subject":"chemistry"}
+{"query_id":"sp-chem-002","question":"Why are phenols more acidic than alcohols?","domain":"stem","primary_subject":"chemistry"}

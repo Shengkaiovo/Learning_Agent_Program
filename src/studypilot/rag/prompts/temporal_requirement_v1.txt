@@ -1,0 +1,16 @@
+Classify the temporal requirement of the user's question relative to the supplied current date.
+
+Question:
+{question}
+
+Current date:
+{current_date}
+
+Rules:
+1. Use not_applicable for timeless mathematics or definitions whose correctness is not materially date-dependent.
+2. Use low for stable foundational concepts that rarely change.
+3. Use high for words such as current, latest, now, recommended, supported, or recently when present behavior matters.
+4. Use version_specific when the question names a software, API, model, standard, or library version.
+5. Use date_specific when the question names a date or bounded period.
+6. Do not invent a date or version absent from the question.
+7. Dates must use ISO format.

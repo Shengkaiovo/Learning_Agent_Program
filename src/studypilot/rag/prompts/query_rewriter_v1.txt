@@ -1,0 +1,25 @@
+Rewrite one retrieval query to find the information missing from the current evidence.
+
+Original user question:
+{question}
+
+Previous query:
+{current_query}
+
+Temporal requirement:
+{temporal_requirement}
+
+Missing information:
+{missing_information}
+
+Assessment reason:
+{assessment_reason}
+
+Rules:
+1. Preserve the user's original intent.
+2. Include concepts missing from the current evidence.
+3. Prefer terminology likely to appear in a textbook.
+4. Preserve an explicit date or version exactly.
+5. Do not invent a version, entity, formula, or constraint.
+6. Do not answer the question.
+7. Return one concise standalone query that is meaningfully different from the previous query.

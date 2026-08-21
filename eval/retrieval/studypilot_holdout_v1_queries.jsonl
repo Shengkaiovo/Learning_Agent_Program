@@ -1,0 +1,30 @@
+{"query_id":"holdout-ml-001","question":"Why should the same discriminator weights be reused when a GAN evaluates both real samples and generator-produced samples?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"holdout-ml-002","question":"Why does nested cross-validation give a more trustworthy estimate after hyperparameter tuning than reporting the best inner cross-validation score?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"holdout-ml-003","question":"How does logistic regression represent the relationship between evidence and the probability of a hypothesis?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"holdout-ml-004","question":"What are the two optimization loops in model-agnostic meta-learning intended to learn?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"holdout-ml-005","question":"Why can averaging predictions from many relatively uncorrelated bagging models reduce variance?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"holdout-ml-006","question":"Why can a tanh activation cause optimization to make almost no progress when its input has a large magnitude?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"holdout-ml-007","question":"How does a random forest differ from general bagging in its choice of base learner and features considered at each classification split?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"holdout-ml-008","question":"How does experience replay improve stability in deep Q-learning, and what information is stored in each replay transition?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"holdout-ml-009","question":"How can an unsupervised graph autoencoder learn embeddings that are useful for link prediction?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"holdout-ml-010","question":"When adapting MobileNet V2 to a new image task, why can its convolutional base be retained while its top classification layer is omitted?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"holdout-ml-011","question":"When shortlisting machine-learning models, how should cross-validation results and model errors be compared before further feature engineering?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"holdout-ml-012","question":"In transfer learning, why is the pretrained classifier usually replaced while the convolutional feature extractor is retained?","domain":"stem","primary_subject":"machine_learning"}
+{"query_id":"holdout-prog-001","question":"Why can a Python generator iterate over a large sequence with less memory than a list, and which keyword produces each value?","domain":"stem","primary_subject":"programming"}
+{"query_id":"holdout-prog-002","question":"How can a Python decorator preserve the wrapped function's name and docstring?","domain":"stem","primary_subject":"programming"}
+{"query_id":"holdout-prog-003","question":"How does quicksort partition data, and when can its time complexity degrade from average O(n log n) to O(n squared)?","domain":"stem","primary_subject":"programming"}
+{"query_id":"holdout-prog-004","question":"What property makes a heap suitable for a priority queue, and where is the smallest item stored in Python's heapq min-heap?","domain":"stem","primary_subject":"programming"}
+{"query_id":"holdout-prog-005","question":"Why are middle insertions usually costly in an array but efficient in a linked list?","domain":"stem","primary_subject":"programming"}
+{"query_id":"holdout-prog-006","question":"How can AJAX exchange data with a server without reloading the whole web page?","domain":"stem","primary_subject":"programming"}
+{"query_id":"holdout-prog-007","question":"How can two threads deadlock after each acquires one resource, and how can a fixed resource-acquisition order prevent it?","domain":"stem","primary_subject":"programming"}
+{"query_id":"holdout-prog-008","question":"Why might a browser block a cross-domain REST API request, and what server configuration should be checked?","domain":"stem","primary_subject":"programming"}
+{"query_id":"holdout-prog-009","question":"Which PostgreSQL tools and practices help identify and improve slow SQL queries?","domain":"stem","primary_subject":"programming"}
+{"query_id":"holdout-prog-010","question":"How does React.memo avoid unnecessary component rendering?","domain":"stem","primary_subject":"programming"}
+{"query_id":"holdout-math-001","question":"Why does the sample covariance formula X X-transpose divided by n minus 1 require the data matrix X to be centered first?","domain":"stem","primary_subject":"mathematics"}
+{"query_id":"holdout-math-002","question":"How is a z-score computed from a value, a distribution mean, and its standard deviation?","domain":"stem","primary_subject":"mathematics"}
+{"query_id":"holdout-math-003","question":"Why does the mean value theorem not prove that every derivative is continuous?","domain":"stem","primary_subject":"mathematics"}
+{"query_id":"holdout-math-004","question":"If a matrix satisfies A squared minus 2A plus 4I equals zero, why must its dimension be even?","domain":"stem","primary_subject":"mathematics"}
+{"query_id":"holdout-math-005","question":"How can a neighborhood of a point in a subspace topology be expressed using a neighborhood in the original space?","domain":"stem","primary_subject":"mathematics"}
+{"query_id":"holdout-math-006","question":"How can a generating function count the outcomes in which three six-sided dice sum to 13?","domain":"stem","primary_subject":"mathematics"}
+{"query_id":"holdout-chem-001","question":"Why must a stoichiometric calculation use the limiting reagent rather than the initial amount of an excess reagent?","domain":"stem","primary_subject":"chemistry"}
+{"query_id":"holdout-chem-002","question":"How does the x-intercept in a multiple-point standard-additions calibration determine the analyte concentration in the original sample?","domain":"stem","primary_subject":"chemistry"}

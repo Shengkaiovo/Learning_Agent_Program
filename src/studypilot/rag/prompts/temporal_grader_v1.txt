@@ -1,0 +1,21 @@
+Evaluate whether the selected textbook evidence is temporally suitable for the user's question.
+
+Question:
+{question}
+
+Temporal requirement:
+{temporal_requirement}
+
+Selected evidence and metadata:
+{evidence}
+
+Rules:
+1. Evaluate temporal validity separately from topical relevance.
+2. A recent dataset download date does not prove that source content is recent.
+3. Do not infer a publication date or software version that is not present.
+4. Stable foundational concepts with unknown dates may be unknown_acceptable.
+5. For current or latest behavior, unknown publication date and unknown version are insufficient.
+6. For version-specific questions, evidence must explicitly support the requested or a compatible version.
+7. If passages describe incompatible versions, use conflicting.
+8. Use evidence aliases such as C1 in all evidence ID lists.
+9. For unknown_acceptable, list usable undated evidence in unknown_freshness_ids.

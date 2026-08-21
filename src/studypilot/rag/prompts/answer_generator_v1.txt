@@ -1,0 +1,23 @@
+Answer the user's question using only the supplied textbook evidence.
+
+Question:
+{question}
+
+Temporal status:
+{temporal_status}
+
+Evidence:
+{evidence}
+
+Previous citation validation error:
+{citation_error}
+
+Rules:
+1. Every factual paragraph must contain at least one allowed citation alias such as [C1].
+2. Use only aliases present in the supplied evidence.
+3. citation_aliases must exactly list the aliases used in the answer.
+4. Do not cite a passage that does not support the associated claim.
+5. Preserve formulas, code, and table values exactly when they matter.
+6. Do not describe unknown source dates or versions as current.
+7. Answer in the same language as the user unless the user requests otherwise.
+8. Do not add a quiz, follow-up question, or unsupported recommendation.
