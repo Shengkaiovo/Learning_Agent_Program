@@ -5,7 +5,6 @@ from typing import Any, cast
 
 import pytest
 
-from studypilot.retrieval.fusion import reciprocal_rank_fusion
 from studypilot.retrieval.reranker import reranker_text
 from studypilot.retrieval.service import RetrievalService
 from studypilot.retrieval.types import (
@@ -15,7 +14,7 @@ from studypilot.retrieval.types import (
     RetrievalMode,
     VectorHit,
 )
-from studypilot.retrieval.vector import MilvusHybridSearcher, MilvusVectorSearcher, build_filter
+from studypilot.retrieval.vector import MilvusHybridSearcher, build_filter
 
 
 class FakeEmbedder:
@@ -122,18 +121,6 @@ def test_retrieval_joins_authoritative_text_and_diversifies_documents() -> None:
     assert results[0].chunk_text == "text a"
 
 
-def test_rrf_rewards_candidates_found_by_both_retrievers() -> None:
-    results = reciprocal_rank_fusion(
-        [VectorHit("dense-only", 0.9), VectorHit("both", 0.8)],
-        [LexicalHit("both", 1.2), LexicalHit("lexical-only", 1.0)],
-        rank_constant=60,
-    )
-
-    assert [result.chunk_id for result in results] == ["both", "dense-only", "lexical-only"]
-    assert results[0].dense_score == 0.8
-    assert results[0].lexical_score == 1.2
-
-
 class FakeReranker:
     def score(self, question: str, records: Sequence[ChunkRecord]) -> list[float]:
         assert question == "gradient descent"
@@ -187,10 +174,7 @@ class FakeMilvusClient:
         self.search_kwargs: dict[str, object] = {}
 
     def load_collection(self, **kwargs: object) -> None:
-        assert kwargs.get("collection_name") in {
-            "knowledge_chunk_vectors",
-            "knowledge_chunk_hybrid",
-        }
+        assert kwargs.get("collection_name") == "knowledge_chunk_hybrid"
         self.loaded = True
 
     def search(self, **kwargs: object) -> list[list[dict[str, object]]]:
@@ -207,11 +191,11 @@ class FakeMilvusClient:
         self.closed = True
 
 
-def test_milvus_search_loads_collection_and_parses_hits() -> None:
+def test_native_dense_search_loads_hybrid_collection_and_parses_hits() -> None:
     client = FakeMilvusClient()
-    searcher = MilvusVectorSearcher("data/milvus/test.db", client_factory=lambda **_: client)
+    searcher = MilvusHybridSearcher("data/milvus/test.db", client_factory=lambda **_: client)
 
-    hits = searcher.search(
+    hits = searcher.search_dense(
         [1.0, 0.0],
         limit=5,
         domain="stem",
@@ -222,7 +206,24 @@ def test_milvus_search_loads_collection_and_parses_hits() -> None:
     assert client.search_kwargs["filter"] == (
         'domain == "stem" and primary_subject == "machine_learning"'
     )
+    assert client.search_kwargs["anns_field"] == "dense_embedding"
     assert client.search_kwargs["output_fields"] == ["chunk_id"]
+    assert client.closed
+
+
+def test_native_bm25_search_uses_sparse_field() -> None:
+    client = FakeMilvusClient()
+    searcher = MilvusHybridSearcher("data/milvus/test.db", client_factory=lambda **_: client)
+
+    hits = searcher.search_bm25("gradient descent", limit=5, domain="stem")
+
+    assert hits == [LexicalHit("chunk-1", 0.875)]
+    assert client.search_kwargs["data"] == ["gradient descent"]
+    assert client.search_kwargs["anns_field"] == "sparse_embedding"
+    assert client.search_kwargs["search_params"] == {
+        "metric_type": "BM25",
+        "params": {},
+    }
     assert client.closed
 
 

@@ -12,7 +12,6 @@ from pymilvus import (  # type: ignore[import-untyped]
 )
 
 from studypilot.ingestion.hybrid_milvus import HYBRID_COLLECTION_NAME
-from studypilot.ingestion.milvus import COLLECTION_NAME
 from studypilot.retrieval.types import FusedHit, LexicalHit, VectorHit
 
 ALLOWED_DOMAINS = frozenset({"stem", "humanities", "social_science", "other"})
@@ -46,60 +45,6 @@ def build_filter(*, domain: str | None, primary_subject: str | None) -> str:
             raise ValueError("primary_subject has an invalid format")
         clauses.append(f"primary_subject == {json.dumps(primary_subject)}")
     return " and ".join(clauses)
-
-
-class MilvusVectorSearcher:
-    """Exact COSINE search against the local knowledge collection."""
-
-    def __init__(
-        self,
-        milvus_uri: str,
-        *,
-        client_factory: SearchClientFactory = DEFAULT_SEARCH_CLIENT_FACTORY,
-    ) -> None:
-        self._milvus_uri = milvus_uri
-        self._client_factory = client_factory
-
-    def search(
-        self,
-        query_vector: Sequence[float],
-        *,
-        limit: int,
-        domain: str | None = None,
-        primary_subject: str | None = None,
-    ) -> list[VectorHit]:
-        if limit <= 0:
-            raise ValueError("limit must be positive")
-        expression = build_filter(domain=domain, primary_subject=primary_subject)
-        client = self._client_factory(uri=self._milvus_uri)
-        try:
-            client.load_collection(collection_name=COLLECTION_NAME)
-            raw_results = client.search(
-                collection_name=COLLECTION_NAME,
-                data=[list(query_vector)],
-                anns_field="embedding",
-                filter=expression,
-                limit=limit,
-                output_fields=["chunk_id"],
-                search_params={"metric_type": "COSINE", "params": {}},
-            )
-        finally:
-            client.close()
-
-        if not raw_results:
-            return []
-        hits: list[VectorHit] = []
-        for raw_hit in raw_results[0]:
-            hit = cast(dict[str, Any], raw_hit)
-            chunk_id = hit.get("chunk_id", hit.get("id"))
-            if chunk_id is None:
-                entity = cast(dict[str, Any], hit.get("entity", {}))
-                chunk_id = entity.get("chunk_id")
-            if chunk_id is None:
-                raise ValueError("Milvus search hit is missing the chunk primary key")
-            score = float(hit["distance"])
-            hits.append(VectorHit(chunk_id=str(chunk_id), score=score))
-        return hits
 
 
 class MilvusHybridSearcher:

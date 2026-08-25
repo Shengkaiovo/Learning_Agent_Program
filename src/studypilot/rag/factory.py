@@ -3,7 +3,7 @@ from __future__ import annotations
 from sqlalchemy import Engine
 
 from studypilot.config import Settings
-from studypilot.ingestion.milvus import SentenceTransformerEmbedder
+from studypilot.ingestion.milvus import Embedder, SentenceTransformerEmbedder
 from studypilot.rag.graph import RAGAgent, build_rag_agent
 from studypilot.rag.model import QwenOpenAICompatibleModel, StructuredChatModel
 from studypilot.rag.tools import SearchTextbookKnowledgeTool
@@ -18,11 +18,12 @@ def build_live_rag_agent(
     engine: Engine,
     *,
     model: StructuredChatModel | None = None,
+    embedder: Embedder | None = None,
 ) -> RAGAgent:
     """Construct one live local-retrieval plus Qwen Agentic RAG instance."""
 
     retrieval = RetrievalService(
-        embedder=SentenceTransformerEmbedder(),
+        embedder=embedder or SentenceTransformerEmbedder(),
         vector_searcher=MilvusHybridSearcher(settings.milvus_uri),
         chunk_repository=PostgresChunkRepository(engine),
         reranker=CrossEncoderReranker(),

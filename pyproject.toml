@@ -11,6 +11,8 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
   "alembic>=1.16,<2",
   "langgraph>=1.0,<2",
+  "langgraph-checkpoint-postgres==3.1.2",
+  "mem0ai==2.0.18",
   "openai>=2,<3",
   "psycopg[binary]>=3.2,<4",
   "pydantic-settings>=2.10,<3",
@@ -37,6 +39,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "studypilot.rag.prompts" = ["*.txt"]
+"studypilot.learning.prompts" = ["*.txt"]
 
 [tool.pytest.ini_options]
 addopts = "-ra --strict-config --strict-markers"

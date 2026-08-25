@@ -1,30 +1,33 @@
+CONDA_ENV ?= studypilot
+PYTHON ?= conda run --no-capture-output -n $(CONDA_ENV) python
+
 .PHONY: install test lint format typecheck check db-migrate health ingest index
 
 install:
-	python -m pip install -e ".[dev]"
+	$(PYTHON) -m pip install -e ".[dev]"
 
 test:
-	python -m pytest
+	$(PYTHON) -m pytest
 
 lint:
-	python -m ruff check .
+	$(PYTHON) -m ruff check .
 
 format:
-	python -m ruff format .
+	$(PYTHON) -m ruff format .
 
 typecheck:
-	python -m mypy
+	$(PYTHON) -m mypy
 
 check: test lint typecheck
 
 db-migrate:
-	python -m studypilot db migrate
+	$(PYTHON) -m studypilot db migrate
 
 health:
-	python -m studypilot health
+	$(PYTHON) -m studypilot health
 
 ingest:
-	python -m studypilot data ingest-postgres --target-documents 5000
+	$(PYTHON) -m studypilot data ingest-postgres --target-documents 5000
 
 index:
-	python -m studypilot data index-milvus --batch-size 64
+	$(PYTHON) -m studypilot data index-milvus --batch-size 64

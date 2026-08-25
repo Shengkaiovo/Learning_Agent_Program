@@ -2,10 +2,10 @@
 
 StudyPilot is a CLI-first learning Agent project built in explicit, testable stages. The current
 checkout contains the local knowledge-data foundation, an inspectable hybrid-retrieval path, and
-a bounded Agentic RAG sub-agent. Learner models, the parent teaching workflow, checkpoints, and
-long-term memory remain deferred.
+a bounded Agentic RAG sub-agent plus a memory-aware parent Learning Agent. A structured learner
+model and specialized planning workflows remain deferred.
 
-## Current scope: knowledge ingestion, retrieval, and cited Agentic RAG
+## Current scope: cited Agentic RAG and learner memory
 
 - Python 3.12 in the `studypilot` Conda environment.
 - Native local PostgreSQL as the factual source of truth.
@@ -18,12 +18,18 @@ long-term memory remain deferred.
 - A 30-query, 42-qrel StudyPilot development evaluation with four-system comparison.
 - A LangGraph Agentic RAG sub-agent with evidence grading, temporal grading, one bounded query
   rewrite, citation validation, and evidence-insufficient refusal.
+- A bounded parent ReAct graph with an explicit future intent-resolver interface, user-scoped
+  long- and short-term memory, and PostgreSQL-backed checkpoint recovery.
+- Mem0 over the same normalized BGE-M3 embedder and a dedicated Milvus collection, with
+  PostgreSQL as the canonical memory and operation-audit store.
+- Explicit learner `user_id`, resumable `run_id`, fixed `agent_id`, memory CRUD/history, expiry
+  cleanup, and confirmation before uncertain memories become searchable.
 - Alibaba Model Studio Qwen through its OpenAI-compatible API, pinned by default to
   `qwen3.7-plus-2026-05-26` with thinking disabled for deterministic structured outputs.
 - Alembic migrations, strict mypy, Ruff, and pytest quality gates.
 
-This stage does not yet implement an independently adjudicated answer-quality benchmark, web
-freshness fallback, learner personalization, or the parent learning Agent.
+This stage does not yet implement an independently adjudicated Learning-Agent benchmark, web
+freshness fallback, intent classification, or a structured mastery/learning-plan model.
 
 ## Local setup
 
@@ -136,14 +142,71 @@ freshness is insufficient. The first version has no web-search fallback: a curre
 version-specific question is refused when the textbook evidence cannot establish the requested
 date or version. Use `--json` for the complete machine-readable result.
 
+## Use the memory-aware Learning Agent
+
+Create one stable learner identity, then keep the returned `user_id`:
+
+```bash
+studypilot user create
+```
+
+Start a ReAct session. The command prints a generated `run_id`; reuse it for follow-up turns and
+checkpoint recovery:
+
+```bash
+studypilot agent ask \
+  "我偏好先看 Python 示例，再学习理论。请解释梯度下降。" \
+  --user-id <user_id> \
+  --subject machine_learning
+```
+
+The parent Agent can search only the current user's memories and can call the cited RAG sub-agent.
+Grounded RAG text is preserved without parent-model rewriting. Short-term conversation remains in
+the checkpoint; when bounded message/token thresholds are exceeded, older turns are summarized
+into an expiring session memory. Uncertain long-term candidates stay in PostgreSQL until confirmed.
+
+Inspect and maintain one user's memory explicitly:
+
+```bash
+studypilot memory search "用户希望采用什么方式学习新概念？" --user-id <user_id>
+studypilot memory list --user-id <user_id>
+studypilot memory pending --user-id <user_id>
+studypilot memory confirm <candidate_id> --user-id <user_id>
+studypilot memory update <memory_id> "修正后的记忆" --user-id <user_id>
+studypilot memory history <memory_id> --user-id <user_id>
+studypilot memory cleanup --user-id <user_id> --dry-run
+```
+
+`memory delete` performs a scoped soft delete in PostgreSQL and removes the matching Mem0 vector.
+All semantic results are joined back to active, owned PostgreSQL rows before the Agent can use them.
+
+Precheck the versioned multi-turn memory benchmark without calling a model or databases:
+
+```bash
+studypilot eval memory
+```
+
+Run a bounded paid shard against Qwen, PostgreSQL, and Milvus Lite:
+
+```bash
+studypilot eval memory --live --offset 0 --limit 2
+```
+
+The live evaluator creates random temporary users and run IDs, records detailed ignored reports,
+removes their vectors and checkpoints, and then deletes the temporary users. The v1 benchmark is
+assistant-reviewed and therefore remains a development benchmark rather than an independent
+product-quality claim.
+
 ## Quality checks
 
 ```bash
 make check
 ```
 
-The unit suite does not call a paid model and does not require live databases. Live PostgreSQL and
-Milvus Lite verification is explicit through the CLI.
+The Makefile runs every command inside the `studypilot` Conda environment, even when the current
+shell is not activated. Override `CONDA_ENV` or `PYTHON` only when intentionally testing another
+environment. The unit suite does not call a paid model and does not require live databases. Live
+PostgreSQL and Milvus Lite verification is explicit through the CLI.
 
 ## Repository policy
 

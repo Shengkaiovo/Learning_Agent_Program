@@ -42,7 +42,7 @@ RouteAfterTemporal = Literal[
     "finalize_failed",
 ]
 RouteAfterRewrite = Literal["retrieve", "finalize_failed"]
-RouteAfterCitation = Literal["finalize_grounded", "generate_answer", "finalize_failed"]
+RouteAfterCitation = Literal["complete", "generate_answer", "finalize_failed"]
 
 
 class RAGWorkflowNodes:
@@ -67,7 +67,6 @@ class RAGWorkflowNodes:
             "answer_attempts": 0,
             "retrieved_evidence": [],
             "citation_error": None,
-            "tool_error": None,
             "fatal_error_code": None,
             "fatal_error_detail": None,
         }
@@ -95,18 +94,16 @@ class RAGWorkflowNodes:
                 query=state["current_query"],
                 primary_subject=state.get("primary_subject"),
             )
-        except Exception as error:
+        except Exception:
             return {
                 "retrieval_attempts": attempts,
                 "retrieved_evidence": [],
-                "tool_error": type(error).__name__,
                 "fatal_error_code": ErrorCode.RETRIEVAL_UNAVAILABLE.value,
                 "fatal_error_detail": "textbook retrieval failed",
             }
         return {
             "retrieval_attempts": attempts,
             "retrieved_evidence": result.evidence,
-            "tool_error": None,
             "evidence_assessment": None,
             "temporal_assessment": None,
             "answer_draft": None,
@@ -267,12 +264,7 @@ class RAGWorkflowNodes:
     def generate_answer(self, state: RAGState) -> dict[str, object]:
         evidence_assessment = state["evidence_assessment"]
         temporal_assessment = state["temporal_assessment"]
-        allowed = set(evidence_assessment.selected_evidence_ids)
-        if temporal_assessment.status is not TemporalStatus.NOT_APPLICABLE:
-            temporally_usable = set(temporal_assessment.valid_evidence_ids)
-            if temporal_assessment.status is TemporalStatus.UNKNOWN_ACCEPTABLE:
-                temporally_usable |= set(temporal_assessment.unknown_freshness_ids)
-            allowed &= temporally_usable
+        allowed = self._usable_evidence_aliases(evidence_assessment, temporal_assessment)
         evidence = [item for item in state["retrieved_evidence"] if item.alias in allowed]
         prompt = load_prompt("answer_generator_v1.txt").format(
             question=state["question"],
@@ -298,12 +290,7 @@ class RAGWorkflowNodes:
     def validate_citations(self, state: RAGState) -> dict[str, object]:
         evidence_assessment = state["evidence_assessment"]
         temporal_assessment = state["temporal_assessment"]
-        allowed = set(evidence_assessment.selected_evidence_ids)
-        if temporal_assessment.status is not TemporalStatus.NOT_APPLICABLE:
-            temporally_usable = set(temporal_assessment.valid_evidence_ids)
-            if temporal_assessment.status is TemporalStatus.UNKNOWN_ACCEPTABLE:
-                temporally_usable |= set(temporal_assessment.unknown_freshness_ids)
-            allowed &= temporally_usable
+        allowed = self._usable_evidence_aliases(evidence_assessment, temporal_assessment)
         citations, error = validate_and_build_citations(
             state["answer_draft"],
             state["retrieved_evidence"],
@@ -332,14 +319,11 @@ class RAGWorkflowNodes:
     def route_after_citation(self, state: RAGState) -> RouteAfterCitation:
         if state.get("fatal_error_code"):
             return "finalize_failed"
-        if "result" in state:
-            return "finalize_grounded"
+        if state.get("result") is not None:
+            return "complete"
         if state["answer_attempts"] < MAX_ANSWER_ATTEMPTS:
             return "generate_answer"
         return "finalize_failed"
-
-    def finalize_grounded(self, state: RAGState) -> dict[str, object]:
-        return {"result": state["result"]}
 
     def finalize_insufficient(self, state: RAGState) -> dict[str, object]:
         evidence_assessment = state["evidence_assessment"]
@@ -419,6 +403,19 @@ class RAGWorkflowNodes:
             "fatal_error_detail": detail,
         }
 
+    @staticmethod
+    def _usable_evidence_aliases(
+        evidence_assessment: EvidenceAssessment,
+        temporal_assessment: TemporalAssessment,
+    ) -> set[str]:
+        allowed = set(evidence_assessment.selected_evidence_ids)
+        if temporal_assessment.status is TemporalStatus.NOT_APPLICABLE:
+            return allowed
+        temporally_usable = set(temporal_assessment.valid_evidence_ids)
+        if temporal_assessment.status is TemporalStatus.UNKNOWN_ACCEPTABLE:
+            temporally_usable.update(temporal_assessment.unknown_freshness_ids)
+        return allowed & temporally_usable
+
 
 class RAGAgent:
     """Validated public entry point for one stateless Agentic RAG request."""
@@ -458,7 +455,6 @@ def build_rag_agent(
     builder.add_node("rewrite_query", nodes.rewrite_query)
     builder.add_node("generate_answer", nodes.generate_answer)
     builder.add_node("validate_citations", nodes.validate_citations)
-    builder.add_node("finalize_grounded", nodes.finalize_grounded)
     builder.add_node("finalize_insufficient", nodes.finalize_insufficient)
     builder.add_node("finalize_failed", nodes.finalize_failed)
 
@@ -470,8 +466,15 @@ def build_rag_agent(
     builder.add_conditional_edges("assess_temporal", nodes.route_after_temporal)
     builder.add_conditional_edges("rewrite_query", nodes.route_after_rewrite)
     builder.add_edge("generate_answer", "validate_citations")
-    builder.add_conditional_edges("validate_citations", nodes.route_after_citation)
-    builder.add_edge("finalize_grounded", END)
+    builder.add_conditional_edges(
+        "validate_citations",
+        nodes.route_after_citation,
+        {
+            "complete": END,
+            "generate_answer": "generate_answer",
+            "finalize_failed": "finalize_failed",
+        },
+    )
     builder.add_edge("finalize_insufficient", END)
     builder.add_edge("finalize_failed", END)
     return RAGAgent(builder.compile())

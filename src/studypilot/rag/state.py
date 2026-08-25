@@ -26,7 +26,6 @@ class RAGState(TypedDict, total=False):
     temporal_assessment: TemporalAssessment
     answer_draft: GroundedAnswerDraft
     citation_error: str | None
-    tool_error: str | None
     fatal_error_code: str | None
     fatal_error_detail: str | None
     result: RAGResult

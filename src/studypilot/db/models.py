@@ -8,6 +8,7 @@ from sqlalchemy import (
     CheckConstraint,
     Computed,
     DateTime,
+    Float,
     ForeignKey,
     Identity,
     Index,
@@ -204,3 +205,172 @@ class KnowledgeChunk(Base):
 
     document: Mapped[KnowledgeDocument] = relationship(back_populates="chunks")
     primary_subject: Mapped[Subject] = relationship(back_populates="chunks")
+
+
+class LearnerUser(Base):
+    """One stable learner identity; display names never serve as ownership keys."""
+
+    __tablename__ = "learner_users"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('active', 'disabled', 'deleted')", name="ck_learner_user_status"
+        ),
+    )
+
+    user_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class AgentRun(Base):
+    """A user-owned temporary ReAct run, also used as the LangGraph thread ID."""
+
+    __tablename__ = "agent_runs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('running', 'completed', 'failed', 'cancelled')",
+            name="ck_agent_run_status",
+        ),
+        Index("ix_agent_runs_user", "user_id", "started_at"),
+    )
+
+    run_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("learner_users.user_id", ondelete="CASCADE"), nullable=False
+    )
+    agent_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="running")
+    error_code: Mapped[str | None] = mapped_column(String(100))
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class MemoryRecord(Base):
+    """Canonical user-owned memory; Mem0/Milvus is its semantic index."""
+
+    __tablename__ = "memory_records"
+    __table_args__ = (
+        CheckConstraint("memory_scope IN ('session', 'long_term')", name="ck_memory_record_scope"),
+        CheckConstraint(
+            "memory_type IN ('profile', 'preference', 'learning_goal', "
+            "'self_reported_gap', 'learning_event', 'session_summary')",
+            name="ck_memory_record_type",
+        ),
+        CheckConstraint(
+            "status IN ('index_pending', 'active', 'needs_review', 'superseded', "
+            "'expired', 'deleted', 'index_failed')",
+            name="ck_memory_record_status",
+        ),
+        CheckConstraint("confidence >= 0 AND confidence <= 1", name="ck_memory_confidence"),
+        CheckConstraint("importance >= 0 AND importance <= 1", name="ck_memory_importance"),
+        Index("ix_memory_records_user_status", "user_id", "status"),
+        Index("ix_memory_records_expiry", "expires_at"),
+        Index("ix_memory_records_mem0_id", "mem0_id", unique=True),
+    )
+
+    memory_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    mem0_id: Mapped[str | None] = mapped_column(String(100))
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("learner_users.user_id", ondelete="CASCADE"), nullable=False
+    )
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("agent_runs.run_id", ondelete="SET NULL"))
+    agent_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    memory_scope: Mapped[str] = mapped_column(String(20), nullable=False)
+    memory_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    subject: Mapped[str | None] = mapped_column(String(100))
+    topic: Mapped[str | None] = mapped_column(String(100))
+    scene: Mapped[str | None] = mapped_column(String(100))
+    source: Mapped[str] = mapped_column(String(50), nullable=False)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="index_pending")
+    confidence: Mapped[float] = mapped_column(Float, nullable=False)
+    importance: Mapped[float] = mapped_column(Float, nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attributes: Mapped[dict[str, object]] = mapped_column(
+        "metadata", JSONB, nullable=False, default=dict
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class MemoryCandidate(Base):
+    """Unconfirmed memory candidate that is deliberately absent from Milvus."""
+
+    __tablename__ = "memory_candidates"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'confirmed', 'corrected', 'rejected', 'expired')",
+            name="ck_memory_candidate_status",
+        ),
+        CheckConstraint("confidence >= 0 AND confidence <= 1", name="ck_candidate_confidence"),
+        UniqueConstraint("user_id", "content_fingerprint", name="uq_candidate_fingerprint"),
+        Index("ix_memory_candidates_user_status", "user_id", "status"),
+        Index("ix_memory_candidates_expiry", "expires_at"),
+    )
+
+    candidate_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("learner_users.user_id", ondelete="CASCADE"), nullable=False
+    )
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_runs.run_id", ondelete="CASCADE"), nullable=False
+    )
+    agent_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    proposed_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    proposed_content: Mapped[str] = mapped_column(Text, nullable=False)
+    evidence_quote: Mapped[str] = mapped_column(Text, nullable=False)
+    reason_for_confirmation: Mapped[str] = mapped_column(Text, nullable=False)
+    content_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class MemoryOperation(Base):
+    """Idempotency and compensation ledger for external Mem0 side effects."""
+
+    __tablename__ = "memory_operations"
+    __table_args__ = (
+        CheckConstraint(
+            "operation_type IN ('add', 'update', 'delete')", name="ck_memory_operation_type"
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'running', 'completed', 'failed')",
+            name="ck_memory_operation_status",
+        ),
+        Index("ix_memory_operations_user", "user_id", "created_at"),
+    )
+
+    operation_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("learner_users.user_id", ondelete="CASCADE"), nullable=False
+    )
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("agent_runs.run_id", ondelete="SET NULL"))
+    memory_id: Mapped[str | None] = mapped_column(
+        ForeignKey("memory_records.memory_id", ondelete="SET NULL")
+    )
+    agent_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    operation_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error_detail: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -95,7 +95,7 @@ class RAGCaseRun(BaseModel):
     result: RAGResult
     checks: RAGCaseChecks
     judge: RAGJudgeAssessment | None = None
-    usage: dict[str, int] | None = None
+    usage: ModelUsage | None = None
 
 
 class RAGEvaluationReport(BaseModel):
@@ -204,14 +204,7 @@ def evaluate_rag(
                     known_source_hit=known_source_hit,
                 ),
                 judge=judge,
-                usage={
-                    "calls": usage.calls,
-                    "prompt_tokens": usage.prompt_tokens,
-                    "completion_tokens": usage.completion_tokens,
-                    "total_tokens": usage.total_tokens,
-                }
-                if usage_providers
-                else None,
+                usage=usage if usage_providers else None,
             )
         )
     return RAGEvaluationReport(
@@ -338,13 +331,11 @@ def _aggregate_metrics(
     if usage_rows:
         metrics.update(
             {
-                "model_calls_total": float(sum(row["calls"] for row in usage_rows)),
-                "prompt_tokens_total": float(sum(row["prompt_tokens"] for row in usage_rows)),
-                "completion_tokens_total": float(
-                    sum(row["completion_tokens"] for row in usage_rows)
-                ),
-                "tokens_total": float(sum(row["total_tokens"] for row in usage_rows)),
-                "tokens_mean_per_case": mean(row["total_tokens"] for row in usage_rows),
+                "model_calls_total": float(sum(row.calls for row in usage_rows)),
+                "prompt_tokens_total": float(sum(row.prompt_tokens for row in usage_rows)),
+                "completion_tokens_total": float(sum(row.completion_tokens for row in usage_rows)),
+                "tokens_total": float(sum(row.total_tokens for row in usage_rows)),
+                "tokens_mean_per_case": mean(row.total_tokens for row in usage_rows),
             }
         )
     return metrics

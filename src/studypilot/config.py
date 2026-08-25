@@ -31,6 +31,20 @@ class Settings(BaseSettings):
     llm_enable_thinking: bool = False
     llm_timeout_seconds: float = Field(default=60.0, gt=0, le=300)
     llm_max_retries: int = Field(default=2, ge=0, le=5)
+    memory_agent_id: str = Field(
+        default="studypilot_learning_agent_v1", min_length=3, max_length=100
+    )
+    memory_collection_name: str = Field(default="learner_memories", min_length=3, max_length=100)
+    memory_history_path: Path = Path("data/memory/mem0_history.db")
+    memory_search_top_k: int = Field(default=5, ge=1, le=20)
+    memory_search_threshold: float = Field(default=0.1, ge=0, le=1)
+    memory_cache_ttl_seconds: int = Field(default=300, ge=0, le=3600)
+    memory_cache_max_entries: int = Field(default=512, ge=1, le=10000)
+    short_term_max_messages: int = Field(default=12, ge=4, le=100)
+    short_term_recent_messages: int = Field(default=6, ge=2, le=50)
+    short_term_max_tokens: int = Field(default=6000, ge=1000, le=50000)
+    short_term_summary_max_tokens: int = Field(default=1000, ge=200, le=5000)
+    learning_agent_timeout_seconds: float = Field(default=600.0, ge=30.0, le=1800.0)
 
     @field_validator("database_url")
     @classmethod
@@ -71,6 +85,16 @@ class Settings(BaseSettings):
         if not value.startswith("qwen3.7-plus"):
             raise ValueError("llm_model must be a qwen3.7-plus model ID")
         return value
+
+    @field_validator("memory_agent_id", "memory_collection_name")
+    @classmethod
+    def validate_identifier(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized.replace("_", "").replace("-", "").isalnum():
+            raise ValueError(
+                "identifier may contain only letters, numbers, underscores, and dashes"
+            )
+        return normalized
 
 
 @lru_cache
