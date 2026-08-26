@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol, TypeVar, cast
@@ -11,6 +12,13 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel
 
 from studypilot.config import Settings
+from studypilot.execution.schemas import (
+    ExecutionCommand,
+    ExecutionToolRequest,
+    ExecutionToolResult,
+    ReflectionInput,
+)
+from studypilot.execution.tools import ExecutionTool
 from studypilot.learning.intent import IntentResolver, PassthroughIntentResolver
 from studypilot.learning.prompts.loader import load_learning_prompt
 from studypilot.learning.schemas import (
@@ -39,12 +47,24 @@ from studypilot.memory.schemas import (
     SessionSummary,
 )
 from studypilot.memory.service import MemoryService
+from studypilot.planning.schemas import (
+    PlanningCommand,
+    PlanningResultPayload,
+    PlanningToolRequest,
+    PlanningToolResult,
+    SelfAssessmentInput,
+)
+from studypilot.planning.tools import PlanningTool
 from studypilot.rag.model import StructuredChatModel
 from studypilot.rag.schemas import Citation, RAGRequest, RAGResult, RAGStatus, TemporalStatus
 
 MAX_REACT_STEPS = 4
 _ModelOutput = TypeVar("_ModelOutput", bound=BaseModel)
-RouteAfterReason = Literal["search_memory", "ask_rag", "extract_memory"]
+RouteAfterReason = Literal[
+    "search_memory", "ask_rag", "manage_planning", "manage_execution", "extract_memory"
+]
+RouteAfterPlanning = Literal["reason", "finalize"]
+RouteAfterExecution = Literal["reason", "finalize"]
 
 
 class RAGInvoker(Protocol):
@@ -61,6 +81,8 @@ class LearningWorkflowNodes:
         memory_repository: PostgresMemoryRepository,
         rag_agent: RAGInvoker,
         intent_resolver: IntentResolver,
+        planning_tool: PlanningTool | None = None,
+        execution_tool: ExecutionTool | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._settings = settings
@@ -69,6 +91,8 @@ class LearningWorkflowNodes:
         self._memory_repository = memory_repository
         self._rag_agent = rag_agent
         self._intent_resolver = intent_resolver
+        self._planning_tool = planning_tool
+        self._execution_tool = execution_tool
         self._now = now
 
     async def initialize(self, state: LearningState) -> dict[str, object]:
@@ -82,6 +106,8 @@ class LearningWorkflowNodes:
             "recent_messages": recent,
             "memory_hits": [],
             "rag_result": None,
+            "planning_result": None,
+            "execution_result": None,
             "react_decision": None,
             "react_steps": 0,
             "tool_trace": [],
@@ -185,6 +211,20 @@ class LearningWorkflowNodes:
             "degraded_components": degraded,
         }
 
+    async def prefetch_planning(self, state: LearningState) -> dict[str, object]:
+        if self._planning_tool is None:
+            return {"planning_context": None}
+        try:
+            context = await asyncio.to_thread(self._planning_tool.context, user_id=state["user_id"])
+        except Exception:
+            return {
+                "planning_context": None,
+                "degraded_components": _append_unique(
+                    state["degraded_components"], "planning_context"
+                ),
+            }
+        return {"planning_context": context}
+
     async def reason(self, state: LearningState) -> dict[str, object]:
         steps = state["react_steps"]
         if steps >= MAX_REACT_STEPS:
@@ -198,6 +238,9 @@ class LearningWorkflowNodes:
             }
         session_summary = state.get("session_summary")
         rag_result = state.get("rag_result")
+        planning_context = state.get("planning_context")
+        planning_result = state.get("planning_result")
+        execution_result = state.get("execution_result")
         context = {
             "current_message": state["incoming_message"],
             "primary_subject": state.get("primary_subject"),
@@ -208,6 +251,15 @@ class LearningWorkflowNodes:
             "recent_messages": [item.model_dump(mode="json") for item in state["recent_messages"]],
             "memories": [item.model_dump(mode="json") for item in state["memory_hits"]],
             "rag_result": rag_result.model_dump(mode="json") if rag_result is not None else None,
+            "planning_context": (
+                planning_context.model_dump(mode="json") if planning_context is not None else None
+            ),
+            "planning_result": (
+                planning_result.model_dump(mode="json") if planning_result is not None else None
+            ),
+            "execution_result": (
+                execution_result.model_dump(mode="json") if execution_result is not None else None
+            ),
             "tool_trace": [item.model_dump(mode="json") for item in state["tool_trace"]],
             "current_step": steps + 1,
             "maximum_steps": MAX_REACT_STEPS,
@@ -235,6 +287,10 @@ class LearningWorkflowNodes:
             return "search_memory"
         if decision.action is ReActAction.ASK_RAG:
             return "ask_rag"
+        if decision.action is ReActAction.MANAGE_PLANNING:
+            return "manage_planning"
+        if decision.action is ReActAction.MANAGE_EXECUTION:
+            return "manage_execution"
         return "extract_memory"
 
     async def search_memory(self, state: LearningState) -> dict[str, object]:
@@ -327,6 +383,149 @@ class LearningWorkflowNodes:
                 "degraded_components": _append_unique(state["degraded_components"], "rag"),
             }
 
+    async def manage_planning(self, state: LearningState) -> dict[str, object]:
+        decision = _required_decision(state, ReActAction.MANAGE_PLANNING)
+        request = decision.planning_request
+        if self._planning_tool is None or request is None:
+            trace = ToolTrace(
+                tool="manage_planning",
+                query=request.command.value if request else "missing_request",
+                action_summary=decision.action_summary,
+                success=False,
+                observation="Planning tool is unavailable.",
+            )
+            return {
+                "tool_trace": [*state["tool_trace"], trace],
+                "degraded_components": _append_unique(state["degraded_components"], "planning"),
+            }
+        try:
+            request = _enrich_planning_request(request, state["incoming_message"])
+            request = await self._complete_planning_request(request, state)
+            if request.evidence_quote and not _quote_is_exact(
+                request.evidence_quote, state["incoming_message"]
+            ):
+                raise ValueError("planning evidence_quote is not present in the user message")
+            result = await self._planning_tool.invoke(
+                request,
+                user_id=state["user_id"],
+                context=state.get("planning_context"),
+            )
+            trace = ToolTrace(
+                tool="manage_planning",
+                query=request.command.value,
+                action_summary=decision.action_summary,
+                success=result.success,
+                observation=result.message,
+            )
+            return {
+                "planning_result": result,
+                "tool_trace": [*state["tool_trace"], trace],
+            }
+        except Exception as error:
+            trace = ToolTrace(
+                tool="manage_planning",
+                query=request.command.value,
+                action_summary=decision.action_summary,
+                success=False,
+                observation=f"Planning operation failed: {type(error).__name__}: {error}",
+            )
+            return {"tool_trace": [*state["tool_trace"], trace]}
+
+    async def _complete_planning_request(
+        self, request: PlanningToolRequest, state: LearningState
+    ) -> PlanningToolRequest:
+        if (
+            request.command is not PlanningCommand.SAVE_SELF_ASSESSMENT
+            or request.assessment is not None
+        ):
+            return request
+        context = state.get("planning_context")
+        if context is None or context.active_goal is None:
+            return request
+        assessment = await self._invoke_structured(
+            system_prompt=load_learning_prompt("self_assessment_extractor_v1.txt"),
+            user_prompt=json.dumps(
+                {
+                    "user_message": state["incoming_message"],
+                    "goal_id": context.active_goal.goal_id,
+                    "available_concepts": [
+                        item.model_dump(mode="json") for item in context.available_concepts
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+            response_model=SelfAssessmentInput,
+            max_output_tokens=1200,
+        )
+        return request.model_copy(update={"assessment": assessment})
+
+    def route_after_planning(self, state: LearningState) -> RouteAfterPlanning:
+        result = state.get("planning_result")
+        return "finalize" if result is not None and result.success else "reason"
+
+    async def manage_execution(self, state: LearningState) -> dict[str, object]:
+        decision = _required_decision(state, ReActAction.MANAGE_EXECUTION)
+        request = decision.execution_request
+        if self._execution_tool is None or request is None:
+            trace = ToolTrace(
+                tool="manage_execution",
+                query=request.command.value if request else "missing_request",
+                action_summary=decision.action_summary,
+                success=False,
+                observation="Execution tool is unavailable.",
+            )
+            return {
+                "tool_trace": [*state["tool_trace"], trace],
+                "degraded_components": _append_unique(state["degraded_components"], "execution"),
+            }
+        try:
+            request = await self._complete_execution_request(request, state)
+            result = await self._execution_tool.invoke(
+                request,
+                user_id=state["user_id"],
+                run_id=state["run_id"],
+                current_message=state["incoming_message"],
+            )
+            trace = ToolTrace(
+                tool="manage_execution",
+                query=request.command.value,
+                action_summary=decision.action_summary,
+                success=result.success,
+                observation=result.message,
+            )
+            return {
+                "execution_result": result,
+                "tool_trace": [*state["tool_trace"], trace],
+            }
+        except Exception as error:
+            trace = ToolTrace(
+                tool="manage_execution",
+                query=request.command.value,
+                action_summary=decision.action_summary,
+                success=False,
+                observation=f"Execution operation failed: {type(error).__name__}: {error}",
+            )
+            return {"tool_trace": [*state["tool_trace"], trace]}
+
+    async def _complete_execution_request(
+        self, request: ExecutionToolRequest, state: LearningState
+    ) -> ExecutionToolRequest:
+        if request.command is ExecutionCommand.STUDY and not request.question:
+            return request.model_copy(update={"question": state["incoming_message"]})
+        if request.command is not ExecutionCommand.RECORD_REFLECTION or request.reflection:
+            return request
+        reflection = await self._invoke_structured(
+            system_prompt=load_learning_prompt("reflection_extractor_v1.txt"),
+            user_prompt=json.dumps({"user_message": state["incoming_message"]}, ensure_ascii=False),
+            response_model=ReflectionInput,
+            max_output_tokens=800,
+        )
+        return request.model_copy(update={"reflection": reflection})
+
+    def route_after_execution(self, state: LearningState) -> RouteAfterExecution:
+        result = state.get("execution_result")
+        return "finalize" if result is not None and result.success else "reason"
+
     async def extract_memory(self, state: LearningState) -> dict[str, object]:
         prompt = json.dumps({"user_message": state["incoming_message"]}, ensure_ascii=False)
         try:
@@ -351,7 +550,7 @@ class LearningWorkflowNodes:
             auto_save = (
                 not candidate.requires_confirmation
                 and candidate.confidence >= 0.95
-                and candidate.memory_type in {MemoryType.PREFERENCE, MemoryType.LEARNING_GOAL}
+                and candidate.memory_type is MemoryType.PREFERENCE
             )
             if auto_save:
                 try:
@@ -390,10 +589,34 @@ class LearningWorkflowNodes:
     async def finalize(self, state: LearningState) -> dict[str, object]:
         rag_result = state.get("rag_result")
         decision = state.get("react_decision")
+        planning_result = state.get("planning_result")
+        execution_result = state.get("execution_result")
         citations: list[Citation]
         temporal_status: TemporalStatus | None
         rag_status: RAGStatus | None
-        if rag_result is not None and rag_result.status is RAGStatus.GROUNDED:
+        if execution_result is not None and execution_result.success:
+            execution_rag = execution_result.rag_result
+            if execution_rag is not None and execution_rag.status is RAGStatus.GROUNDED:
+                answer = execution_rag.answer or ""
+                citations = execution_rag.citations
+                temporal_status = execution_rag.temporal_status
+                rag_status = execution_rag.status
+            elif execution_rag is not None:
+                answer = "本次学习检索未获得足够的教材证据。"
+                citations = []
+                temporal_status = execution_rag.temporal_status
+                rag_status = execution_rag.status
+            else:
+                answer = _execution_answer(execution_result)
+                citations = []
+                temporal_status = None
+                rag_status = None
+        elif planning_result is not None and planning_result.success:
+            answer = _planning_answer(planning_result)
+            citations = []
+            temporal_status = None
+            rag_status = None
+        elif rag_result is not None and rag_result.status is RAGStatus.GROUNDED:
             answer = rag_result.answer or ""
             citations = rag_result.citations
             temporal_status = rag_result.temporal_status
@@ -427,6 +650,8 @@ class LearningWorkflowNodes:
             pending_confirmations=state["pending_confirmations"],
             tool_trace=state["tool_trace"],
             degraded_components=state["degraded_components"],
+            planning_result=planning_result,
+            execution_result=execution_result,
         )
         return {"recent_messages": recent, "response": response}
 
@@ -517,6 +742,8 @@ def build_learning_agent(
     memory_repository: PostgresMemoryRepository,
     identity_repository: PostgresIdentityRepository,
     rag_agent: RAGInvoker,
+    planning_tool: PlanningTool | None = None,
+    execution_tool: ExecutionTool | None = None,
     intent_resolver: IntentResolver | None = None,
     checkpointer: BaseCheckpointSaver[Any] | None = None,
 ) -> LearningAgent:
@@ -527,33 +754,51 @@ def build_learning_agent(
         memory_repository=memory_repository,
         rag_agent=rag_agent,
         intent_resolver=intent_resolver or PassthroughIntentResolver(),
+        planning_tool=planning_tool,
+        execution_tool=execution_tool,
     )
     builder = StateGraph(LearningState)
     builder.add_node("initialize", nodes.initialize)
     builder.add_node("resolve_intent", nodes.resolve_intent)
     builder.add_node("compact_short_term", nodes.compact_short_term)
     builder.add_node("prefetch_memory", nodes.prefetch_memory)
+    builder.add_node("prefetch_planning", nodes.prefetch_planning)
     builder.add_node("reason", nodes.reason)
     builder.add_node("search_memory", nodes.search_memory)
     builder.add_node("ask_rag", nodes.ask_rag)
+    builder.add_node("manage_planning", nodes.manage_planning)
+    builder.add_node("manage_execution", nodes.manage_execution)
     builder.add_node("extract_memory", nodes.extract_memory)
     builder.add_node("finalize", nodes.finalize)
     builder.add_edge(START, "initialize")
     builder.add_edge("initialize", "resolve_intent")
     builder.add_edge("resolve_intent", "compact_short_term")
     builder.add_edge("compact_short_term", "prefetch_memory")
-    builder.add_edge("prefetch_memory", "reason")
+    builder.add_edge("prefetch_memory", "prefetch_planning")
+    builder.add_edge("prefetch_planning", "reason")
     builder.add_conditional_edges(
         "reason",
         nodes.route_after_reason,
         {
             "search_memory": "search_memory",
             "ask_rag": "ask_rag",
+            "manage_planning": "manage_planning",
+            "manage_execution": "manage_execution",
             "extract_memory": "extract_memory",
         },
     )
     builder.add_edge("search_memory", "reason")
     builder.add_edge("ask_rag", "reason")
+    builder.add_conditional_edges(
+        "manage_planning",
+        nodes.route_after_planning,
+        {"reason": "reason", "finalize": "finalize"},
+    )
+    builder.add_conditional_edges(
+        "manage_execution",
+        nodes.route_after_execution,
+        {"reason": "reason", "finalize": "finalize"},
+    )
     builder.add_edge("extract_memory", "finalize")
     builder.add_edge("finalize", END)
     return LearningAgent(
@@ -604,8 +849,106 @@ def _fallback_answer(result: RAGResult | None) -> str:
     return "当前可用信息不足。无法生成可靠回答。"
 
 
+def _planning_answer(result: PlanningToolResult) -> str:
+    payload = result.payload
+    command = result.command
+    overall_level = payload.overall_level if payload.overall_level is not None else ""
+    if command is PlanningCommand.CREATE_GOAL:
+        return (
+            f"学习目标草案已保存。标题: {payload.title or ''}; "
+            f"截止日期: {payload.deadline or ''}; 每周: {payload.weekly_minutes or ''} "
+            "分钟。请确认后再激活。"
+        )
+    if command is PlanningCommand.CONFIRM_GOAL:
+        return f"学习目标已确认并激活: {payload.title or ''}。"
+    if command is PlanningCommand.SHOW_GOAL:
+        return (
+            f"当前学习目标: {payload.title or ''}; 状态: {payload.status or ''}; "
+            f"截止日期: {payload.deadline or ''}; 每周 "
+            f"{payload.weekly_minutes or ''} 分钟。"
+        )
+    if command is PlanningCommand.SAVE_SELF_ASSESSMENT:
+        return f"用户自评已保存: 整体等级 {overall_level}/4。该等级是用户自评, 不是客观掌握度。"
+    if command is PlanningCommand.SHOW_SELF_ASSESSMENT:
+        return (
+            "当前用户自评: 整体等级 "
+            f"{overall_level}/4; "
+            f"状态: {payload.status or ''}。这不是客观掌握度。"
+        )
+    if command is PlanningCommand.GENERATE_PLAN:
+        return (
+            f"学习计划草案已生成: 共 {payload.item_count} 项, 预计 "
+            f"{payload.total_estimated_minutes or ''} 分钟, 目标日期 "
+            f"{payload.target_end_date or ''}。\n{_plan_outline(payload, show_minutes=True)}"
+            "\n请确认后再激活。"
+        )
+    if command is PlanningCommand.CONFIRM_PLAN:
+        return (
+            f"学习计划已确认并激活: 共 {payload.item_count} 项, "
+            f"预计 {payload.total_estimated_minutes or ''} 分钟。"
+        )
+    if command is PlanningCommand.SHOW_PLAN:
+        return (
+            f"当前学习计划: 状态 {payload.status or ''}, 共 "
+            f"{payload.item_count} 项, 预计 "
+            f"{payload.total_estimated_minutes or ''} 分钟。\n"
+            f"{_plan_outline(payload)}"
+        )
+    if command is PlanningCommand.UPDATE_PROGRESS:
+        return "学习进度已根据你的明确说明更新。"
+    return result.message
+
+
+def _execution_answer(result: ExecutionToolResult) -> str:
+    payload = result.payload
+    title = payload.item_title or "当前计划项"
+    if result.command is ExecutionCommand.START_SESSION:
+        return f"已开始学习“{title}”。你可以直接提出本节中的具体问题。"
+    if result.command is ExecutionCommand.SHOW_SESSION:
+        return f"当前学习会话: {title}; 状态: {payload.session_status or ''}。"
+    if result.command is ExecutionCommand.RECORD_REFLECTION:
+        return "本次学习反思已记录, 但不会自动写入长期记忆或改动学习计划。"
+    if result.command is ExecutionCommand.END_SESSION:
+        return f"学习会话已结束: {title}; 结果: {payload.session_status or ''}。"
+    return result.message
+
+
+def _plan_outline(payload: PlanningResultPayload, *, show_minutes: bool = False) -> str:
+    return "\n".join(
+        f"{item.sequence}. {item.title} "
+        f"({f'{item.estimated_minutes} 分钟' if show_minutes else item.status})"
+        for item in payload.items
+    )
+
+
+def _enrich_planning_request(request: PlanningToolRequest, message: str) -> PlanningToolRequest:
+    if request.command is not PlanningCommand.CREATE_GOAL or request.goal is None:
+        return request
+    if request.goal.current_background:
+        return request
+    background = _extract_background(message)
+    if background is None:
+        return request
+    return request.model_copy(
+        update={"goal": request.goal.model_copy(update={"current_background": background})}
+    )
+
+
+def _extract_background(message: str) -> str | None:
+    segments = [item.strip() for item in re.split(r"[。\uFF01\uFF1F!?\uFF1B;\uFF0C,]", message)]
+    strong_markers = ("目前", "现在", "只会", "已经会", "学过", "经验")
+    for segment in segments:
+        if segment and any(marker in segment for marker in strong_markers):
+            return segment
+    return None
+
+
 def _candidate_quote_is_exact(candidate: MemoryCandidatePayload, message: str) -> bool:
-    quote = " ".join(candidate.evidence_quote.casefold().split())
+    return _quote_is_exact(candidate.evidence_quote, message)
+
+
+def _quote_is_exact(evidence_quote: str, message: str) -> bool:
+    quote = " ".join(evidence_quote.casefold().split())
     source = " ".join(message.casefold().split())
     return bool(quote) and quote in source
 

@@ -40,6 +40,8 @@ where = ["src"]
 [tool.setuptools.package-data]
 "studypilot.rag.prompts" = ["*.txt"]
 "studypilot.learning.prompts" = ["*.txt"]
+"studypilot.planning.prompts" = ["*.txt"]
+"studypilot.planning.catalogs" = ["*.json"]
 
 [tool.pytest.ini_options]
 addopts = "-ra --strict-config --strict-markers"

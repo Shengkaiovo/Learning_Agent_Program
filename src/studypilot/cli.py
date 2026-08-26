@@ -3,11 +3,9 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
-from collections.abc import Coroutine
 from dataclasses import asdict
-from datetime import date, datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated
 from uuid import uuid4
 
 import typer
@@ -15,8 +13,10 @@ from alembic import command
 from alembic.config import Config
 from pydantic import ValidationError
 
-from studypilot.config import Settings, get_settings
-from studypilot.db.session import create_db_engine
+from studypilot.commands.common import json_default
+from studypilot.commands.common import load_settings_or_exit as _load_settings_or_exit
+from studypilot.commands.memory import memory_app
+from studypilot.db.session import managed_db_engine
 from studypilot.evaluation.memory import (
     MemoryEvaluationReport,
     evaluate_memory,
@@ -39,9 +39,7 @@ from studypilot.ingestion.milvus import SentenceTransformerEmbedder, index_pendi
 from studypilot.ingestion.postgres import ingest_postgres, write_ingestion_report
 from studypilot.learning.factory import live_learning_agent, live_learning_runtime
 from studypilot.learning.schemas import LearningRequest, LearningResponse
-from studypilot.memory.factory import build_live_memory_service
-from studypilot.memory.repository import PostgresIdentityRepository, PostgresMemoryRepository
-from studypilot.memory.schemas import MemoryQuery, MemoryScope, MemoryType, MemoryWrite
+from studypilot.memory.repository import PostgresIdentityRepository
 from studypilot.rag.factory import build_live_rag_agent
 from studypilot.rag.model import QwenOpenAICompatibleModel
 from studypilot.rag.schemas import RAGRequest, RAGStatus
@@ -58,7 +56,6 @@ eval_app = typer.Typer(help="Retrieval and Agentic RAG evaluation commands.", no
 rag_app = typer.Typer(help="Bounded, cited Agentic RAG commands.", no_args_is_help=True)
 user_app = typer.Typer(help="Stable learner identity commands.", no_args_is_help=True)
 agent_app = typer.Typer(help="Memory-aware ReAct Learning Agent commands.", no_args_is_help=True)
-memory_app = typer.Typer(help="User-scoped Mem0 memory management.", no_args_is_help=True)
 app.add_typer(db_app, name="db")
 app.add_typer(data_app, name="data")
 app.add_typer(eval_app, name="eval")
@@ -71,9 +68,9 @@ _DEFAULT_TEXT_PREVIEW_CHARS = 700
 
 
 def _json_default(value: object) -> str:
-    if isinstance(value, (date, datetime)):
-        return value.isoformat()
-    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+    """Backward-compatible CLI export for tests and external command helpers."""
+
+    return json_default(value)
 
 
 def _text_preview(text: str, *, max_chars: int = _DEFAULT_TEXT_PREVIEW_CHARS) -> str:
@@ -81,17 +78,6 @@ def _text_preview(text: str, *, max_chars: int = _DEFAULT_TEXT_PREVIEW_CHARS) ->
     if len(normalized) <= max_chars:
         return normalized
     return f"{normalized[:max_chars].rstrip()}..."
-
-
-def _load_settings_or_exit() -> Settings:
-    try:
-        return get_settings()
-    except ValidationError:
-        typer.echo(
-            "Configuration is invalid or incomplete. Copy .env.example to .env and review it.",
-            err=True,
-        )
-        raise typer.Exit(code=2) from None
 
 
 @app.command()
@@ -149,8 +135,7 @@ def ingest_postgres_command(
     """Select, chunk, validate, and persist textbook documents in PostgreSQL."""
 
     settings = _load_settings_or_exit()
-    engine = create_db_engine(settings)
-    try:
+    with managed_db_engine(settings) as engine:
         report = ingest_postgres(
             engine,
             dataset_root,
@@ -159,8 +144,6 @@ def ingest_postgres_command(
         )
         write_ingestion_report(report_path, report)
         typer.echo(json.dumps(asdict(report), ensure_ascii=False))
-    finally:
-        engine.dispose()
 
 
 @data_app.command("index-milvus")
@@ -177,8 +160,7 @@ def index_milvus_command(
     """Embed pending PostgreSQL chunks and upsert them into Milvus Lite."""
 
     settings = _load_settings_or_exit()
-    engine = create_db_engine(settings)
-    try:
+    with managed_db_engine(settings) as engine:
         count = index_pending_chunks(
             engine,
             milvus_uri=settings.milvus_uri,
@@ -186,8 +168,6 @@ def index_milvus_command(
             max_chunks=max_chunks,
         )
         typer.echo(f"Indexed {count} chunks into Milvus.")
-    finally:
-        engine.dispose()
 
 
 @data_app.command("migrate-hybrid-milvus")
@@ -204,8 +184,7 @@ def migrate_hybrid_milvus_command(
     """Build the native Dense plus BM25 collection from authoritative source data."""
 
     settings = _load_settings_or_exit()
-    engine = create_db_engine(settings)
-    try:
+    with managed_db_engine(settings) as engine:
         count = migrate_dense_to_hybrid(
             engine,
             milvus_uri=settings.milvus_uri,
@@ -213,8 +192,6 @@ def migrate_hybrid_milvus_command(
             max_chunks=max_chunks,
         )
         typer.echo(f"Migrated {count} chunks into the native hybrid Milvus collection.")
-    finally:
-        engine.dispose()
 
 
 def _case_retriever(
@@ -253,8 +230,7 @@ def evaluate_retrieval_command(
     settings = _load_settings_or_exit()
     cases = load_evidence_cases(queries_path)
     qrels = load_qrels(qrels_path)
-    engine = create_db_engine(settings)
-    try:
+    with managed_db_engine(settings) as engine:
         embedder = SentenceTransformerEmbedder()
         searcher = MilvusHybridSearcher(settings.milvus_uri)
         repository = PostgresChunkRepository(engine)
@@ -296,8 +272,6 @@ def evaluate_retrieval_command(
             for report in reports
         ]
         typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
-    finally:
-        engine.dispose()
 
 
 @eval_app.command("rag")
@@ -333,8 +307,7 @@ def evaluate_rag_command(
     if not cases:
         typer.echo("No RAG evaluation cases selected.", err=True)
         raise typer.Exit(code=2)
-    engine = create_db_engine(settings)
-    try:
+    with managed_db_engine(settings) as engine:
         generation_model = QwenOpenAICompatibleModel(settings)
         judge_model = QwenOpenAICompatibleModel(settings) if judge else None
         report = evaluate_rag(
@@ -362,8 +335,6 @@ def evaluate_rag_command(
                 indent=2,
             )
         )
-    finally:
-        engine.dispose()
 
 
 @eval_app.command("memory")
@@ -419,43 +390,40 @@ def evaluate_memory_command(
     eval_settings = settings.model_copy(
         update={"memory_history_path": runtime_dir / "mem0_history.db"}
     )
-    engine = None
     try:
-        engine = create_db_engine(eval_settings)
-        model = QwenOpenAICompatibleModel(eval_settings)
+        with managed_db_engine(eval_settings) as engine:
+            model = QwenOpenAICompatibleModel(eval_settings)
 
-        async def run_live_evaluation() -> MemoryEvaluationReport:
-            usage_before = model.usage_snapshot()
-            async with live_learning_runtime(eval_settings, engine, model=model) as runtime:
-                return await evaluate_memory(
-                    benchmark=cases_path.stem,
-                    cases=cases,
-                    target=LiveMemoryEvaluationTarget(runtime),
-                    usage_before=usage_before,
-                    usage_after=model.usage_snapshot,
+            async def run_live_evaluation() -> MemoryEvaluationReport:
+                usage_before = model.usage_snapshot()
+                async with live_learning_runtime(eval_settings, engine, model=model) as runtime:
+                    return await evaluate_memory(
+                        benchmark=cases_path.stem,
+                        cases=cases,
+                        target=LiveMemoryEvaluationTarget(runtime),
+                        usage_before=usage_before,
+                        usage_after=model.usage_snapshot,
+                    )
+
+            report = asyncio.run(run_live_evaluation())
+            write_memory_report(output_path, report)
+            typer.echo(
+                json.dumps(
+                    {
+                        "benchmark": report.benchmark,
+                        "mode": "live",
+                        "case_count": report.case_count,
+                        "metrics": report.metrics,
+                        "usage": asdict(report.usage) if report.usage is not None else None,
+                        "output_path": str(output_path),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
                 )
-
-        report = asyncio.run(run_live_evaluation())
-        write_memory_report(output_path, report)
-        typer.echo(
-            json.dumps(
-                {
-                    "benchmark": report.benchmark,
-                    "mode": "live",
-                    "case_count": report.case_count,
-                    "metrics": report.metrics,
-                    "usage": asdict(report.usage) if report.usage is not None else None,
-                    "output_path": str(output_path),
-                },
-                ensure_ascii=False,
-                indent=2,
             )
-        )
-        if report.metrics.get("cleanup_failure_rate", 0) > 0:
-            raise typer.Exit(code=1)
+            if report.metrics.get("cleanup_failure_rate", 0) > 0:
+                raise typer.Exit(code=1)
     finally:
-        if engine is not None:
-            engine.dispose()
         if runtime_dir.exists():
             shutil.rmtree(runtime_dir)
 
@@ -495,8 +463,7 @@ def retrieve(
     """Retrieve source chunks without calling an LLM."""
 
     settings = _load_settings_or_exit()
-    engine = create_db_engine(settings)
-    try:
+    with managed_db_engine(settings) as engine:
         use_dense = mode in (RetrievalMode.DENSE, RetrievalMode.HYBRID)
         service = RetrievalService(
             embedder=SentenceTransformerEmbedder() if use_dense else None,
@@ -557,8 +524,6 @@ def retrieve(
             typer.echo(f"document_id: {result.document_id}")
             typer.echo("text:" if full_text else "text preview:")
             typer.echo(result.chunk_text.strip() if full_text else _text_preview(result.chunk_text))
-    finally:
-        engine.dispose()
 
 
 @rag_app.command("ask")
@@ -582,8 +547,7 @@ def rag_ask(
         typer.echo(f"Invalid RAG request: {error.errors()[0]['msg']}", err=True)
         raise typer.Exit(code=2) from None
 
-    engine = create_db_engine(settings)
-    try:
+    with managed_db_engine(settings) as engine:
         try:
             result = build_live_rag_agent(settings, engine).invoke(request)
         except ValueError as error:
@@ -615,8 +579,6 @@ def rag_ask(
             if result.status is not RAGStatus.GROUNDED:
                 error_code = result.error_code.value if result.error_code else "none"
                 typer.echo(f"Error code: {error_code}")
-    finally:
-        engine.dispose()
 
 
 @user_app.command("create")
@@ -629,16 +591,13 @@ def user_create(
     """Create or idempotently confirm one stable learner identity."""
 
     settings = _load_settings_or_exit()
-    engine = create_db_engine(settings)
-    try:
+    with managed_db_engine(settings) as engine:
         try:
             created = PostgresIdentityRepository(engine).create_user(user_id)
         except ValueError as error:
             typer.echo(str(error), err=True)
             raise typer.Exit(code=2) from None
         typer.echo(created)
-    finally:
-        engine.dispose()
 
 
 @agent_app.command("ask")
@@ -672,286 +631,32 @@ def learning_agent_ask(
     except ValidationError as error:
         typer.echo(f"Invalid Learning Agent request: {error.errors()[0]['msg']}", err=True)
         raise typer.Exit(code=2) from None
-    engine = create_db_engine(settings)
+    with managed_db_engine(settings) as engine:
 
-    async def invoke() -> LearningResponse:
-        async with live_learning_agent(settings, engine) as agent:
-            return await agent.ainvoke(request)
+        async def invoke() -> LearningResponse:
+            async with live_learning_agent(settings, engine) as agent:
+                return await agent.ainvoke(request)
 
-    try:
-        result = asyncio.run(invoke())
-        if as_json:
-            typer.echo(result.model_dump_json())
-            return
-        typer.echo(f"Run ID: {effective_run_id}")
-        typer.echo(result.answer)
-        for citation in result.citations:
-            typer.echo(f"[{citation.alias}] {citation.title or '(untitled)'} | {citation.chunk_id}")
-        for candidate in result.pending_confirmations:
-            typer.echo(f"Pending memory {candidate.candidate_id}: {candidate.proposed_content}")
-    except ValueError as error:
-        typer.echo(str(error), err=True)
-        raise typer.Exit(code=2) from None
-    except TimeoutError:
-        typer.echo(
-            f"Learning Agent exceeded {settings.learning_agent_timeout_seconds:g} seconds; "
-            f"resume with run ID {effective_run_id}.",
-            err=True,
-        )
-        raise typer.Exit(code=1) from None
-    finally:
-        engine.dispose()
-
-
-def _run_memory_operation[AsyncResult](
-    operation: Coroutine[Any, Any, AsyncResult],
-) -> AsyncResult:
-    return asyncio.run(operation)
-
-
-@memory_app.command("search")
-def memory_search(
-    query: Annotated[str, typer.Argument(help="Complete natural-language memory query.")],
-    user_id: Annotated[str, typer.Option(help="Learner UUID ownership filter.")],
-    run_id: Annotated[str | None, typer.Option(help="Required for session scope.")] = None,
-    scope: Annotated[
-        MemoryScope, typer.Option(help="session or long_term.")
-    ] = MemoryScope.LONG_TERM,
-    limit: Annotated[int, typer.Option(min=1, max=8)] = 5,
-) -> None:
-    """Search active memory with mandatory user and agent isolation."""
-
-    settings = _load_settings_or_exit()
-    engine = create_db_engine(settings)
-    try:
-        service = build_live_memory_service(settings, engine)
-        result = _run_memory_operation(
-            service.search(
-                MemoryQuery(query=query, scope=scope, limit=limit),
-                user_id=user_id,
-                run_id=run_id,
-            )
-        )
-        typer.echo(result.model_dump_json())
-    finally:
-        engine.dispose()
-
-
-@memory_app.command("add")
-def memory_add(
-    content: Annotated[str, typer.Argument(help="Explicit user-confirmed memory content.")],
-    user_id: Annotated[str, typer.Option(help="Learner UUID.")],
-    memory_type: Annotated[MemoryType, typer.Option(help="Controlled memory type.")],
-    run_id: Annotated[str | None, typer.Option(help="Optional source run UUID.")] = None,
-) -> None:
-    """Add an explicit, confirmed long-term memory."""
-
-    settings = _load_settings_or_exit()
-    engine = create_db_engine(settings)
-    try:
-        service = build_live_memory_service(settings, engine)
-        result = _run_memory_operation(
-            service.add(
-                MemoryWrite(
-                    content=content,
-                    memory_scope=MemoryScope.LONG_TERM,
-                    memory_type=memory_type,
-                    source="explicit_cli",
-                    confidence=1.0,
-                    importance=0.8,
-                ),
-                user_id=user_id,
-                run_id=run_id,
-                idempotency_key=f"cli:add:{uuid4()}",
-            )
-        )
-        typer.echo(result.model_dump_json())
-    finally:
-        engine.dispose()
-
-
-@memory_app.command("list")
-def memory_list(
-    user_id: Annotated[str, typer.Option(help="Learner UUID.")],
-    include_inactive: Annotated[bool, typer.Option("--include-inactive")] = False,
-) -> None:
-    """List canonical memories without semantic search."""
-
-    settings = _load_settings_or_exit()
-    engine = create_db_engine(settings)
-    try:
-        rows = PostgresMemoryRepository(engine).list_records(
-            user_id=user_id,
-            agent_id=settings.memory_agent_id,
-            include_inactive=include_inactive,
-        )
-        typer.echo(json.dumps([row.model_dump(mode="json") for row in rows], ensure_ascii=False))
-    finally:
-        engine.dispose()
-
-
-@memory_app.command("update")
-def memory_update(
-    memory_id: Annotated[str, typer.Argument(help="Canonical memory UUID.")],
-    content: Annotated[str, typer.Argument(help="Corrected memory content.")],
-    user_id: Annotated[str, typer.Option(help="Learner UUID.")],
-) -> None:
-    """Update one owned memory and its Mem0 vector."""
-
-    settings = _load_settings_or_exit()
-    engine = create_db_engine(settings)
-    try:
-        result = _run_memory_operation(
-            build_live_memory_service(settings, engine).update_content(
-                memory_id,
-                content,
-                user_id=user_id,
-                idempotency_key=f"cli:update:{uuid4()}",
-            )
-        )
-        typer.echo(result.model_dump_json())
-    finally:
-        engine.dispose()
-
-
-@memory_app.command("delete")
-def memory_delete(
-    memory_id: Annotated[str, typer.Argument(help="Canonical memory UUID.")],
-    user_id: Annotated[str, typer.Option(help="Learner UUID.")],
-) -> None:
-    """Delete one owned memory from the canonical store and Mem0 index."""
-
-    settings = _load_settings_or_exit()
-    engine = create_db_engine(settings)
-    try:
-        _run_memory_operation(
-            build_live_memory_service(settings, engine).delete(
-                memory_id,
-                user_id=user_id,
-                idempotency_key=f"cli:delete:{uuid4()}",
-            )
-        )
-        typer.echo("Memory deleted.")
-    finally:
-        engine.dispose()
-
-
-@memory_app.command("history")
-def memory_history(
-    memory_id: Annotated[str, typer.Argument(help="Canonical memory UUID.")],
-    user_id: Annotated[str, typer.Option(help="Learner UUID ownership filter.")],
-) -> None:
-    """Show the Mem0 revision history for one owned memory."""
-
-    settings = _load_settings_or_exit()
-    engine = create_db_engine(settings)
-    try:
-        rows = _run_memory_operation(
-            build_live_memory_service(settings, engine).history(memory_id, user_id=user_id)
-        )
-        typer.echo(json.dumps(rows, ensure_ascii=False, default=_json_default))
-    finally:
-        engine.dispose()
-
-
-@memory_app.command("pending")
-def memory_pending(
-    user_id: Annotated[str, typer.Option(help="Learner UUID.")],
-) -> None:
-    """List unexpired memory candidates waiting for user confirmation."""
-
-    settings = _load_settings_or_exit()
-    engine = create_db_engine(settings)
-    try:
-        rows = PostgresMemoryRepository(engine).list_pending_candidates(
-            user_id=user_id,
-            agent_id=settings.memory_agent_id,
-        )
-        typer.echo(json.dumps([row.model_dump(mode="json") for row in rows], ensure_ascii=False))
-    finally:
-        engine.dispose()
-
-
-@memory_app.command("confirm")
-def memory_confirm(
-    candidate_id: Annotated[str, typer.Argument(help="Pending candidate UUID.")],
-    user_id: Annotated[str, typer.Option(help="Learner UUID.")],
-    corrected_content: Annotated[
-        str | None,
-        typer.Option(help="Optional user-corrected text to save instead."),
-    ] = None,
-) -> None:
-    """Confirm or correct one pending candidate before it enters Milvus."""
-
-    settings = _load_settings_or_exit()
-    engine = create_db_engine(settings)
-    try:
-        result = _run_memory_operation(
-            build_live_memory_service(settings, engine).confirm_candidate(
-                candidate_id, user_id=user_id, corrected_content=corrected_content
-            )
-        )
-        typer.echo(result.model_dump_json())
-    finally:
-        engine.dispose()
-
-
-@memory_app.command("reject")
-def memory_reject(
-    candidate_id: Annotated[str, typer.Argument(help="Pending candidate UUID.")],
-    user_id: Annotated[str, typer.Option(help="Learner UUID.")],
-) -> None:
-    """Reject a candidate and suppress the same proposal from being re-asked."""
-
-    settings = _load_settings_or_exit()
-    engine = create_db_engine(settings)
-    try:
-        _run_memory_operation(
-            build_live_memory_service(settings, engine).reject_candidate(
-                candidate_id, user_id=user_id
-            )
-        )
-        typer.echo("Memory candidate rejected.")
-    finally:
-        engine.dispose()
-
-
-@memory_app.command("cleanup")
-def memory_cleanup(
-    user_id: Annotated[str | None, typer.Option(help="Optional learner UUID scope.")] = None,
-    dry_run: Annotated[
-        bool,
-        typer.Option("--dry-run", help="Preview due memory IDs without changing either store."),
-    ] = False,
-) -> None:
-    """Expire due canonical memories and remove their Mem0 vectors."""
-
-    settings = _load_settings_or_exit()
-    engine = create_db_engine(settings)
-    try:
-        if dry_run:
-            records = PostgresMemoryRepository(engine).list_due(
-                user_id=user_id,
-                agent_id=settings.memory_agent_id,
-            )
-            typer.echo(
-                json.dumps(
-                    [
-                        {
-                            "memory_id": record.memory_id,
-                            "user_id": record.user_id,
-                            "expires_at": record.expires_at,
-                        }
-                        for record in records
-                    ],
-                    ensure_ascii=False,
-                    default=_json_default,
+        try:
+            result = asyncio.run(invoke())
+            if as_json:
+                typer.echo(result.model_dump_json())
+                return
+            typer.echo(f"Run ID: {effective_run_id}")
+            typer.echo(result.answer)
+            for citation in result.citations:
+                typer.echo(
+                    f"[{citation.alias}] {citation.title or '(untitled)'} | {citation.chunk_id}"
                 )
+            for candidate in result.pending_confirmations:
+                typer.echo(f"Pending memory {candidate.candidate_id}: {candidate.proposed_content}")
+        except ValueError as error:
+            typer.echo(str(error), err=True)
+            raise typer.Exit(code=2) from None
+        except TimeoutError:
+            typer.echo(
+                f"Learning Agent exceeded {settings.learning_agent_timeout_seconds:g} seconds; "
+                f"resume with run ID {effective_run_id}.",
+                err=True,
             )
-            return
-        expired, failures = _run_memory_operation(
-            build_live_memory_service(settings, engine).cleanup_expired(user_id=user_id)
-        )
-        typer.echo(f"Expired {expired} memories; vector deletion failures: {failures}.")
-    finally:
-        engine.dispose()
+            raise typer.Exit(code=1) from None

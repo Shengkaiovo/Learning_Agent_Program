@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 
 import pytest
@@ -70,6 +72,14 @@ def test_health_failure_uses_nonzero_exit(monkeypatch: pytest.MonkeyPatch) -> No
     assert "postgresql: error" in response.stdout
 
 
+def test_memory_commands_are_registered_from_submodule() -> None:
+    response = runner.invoke(app, ["memory", "--help"])
+
+    assert response.exit_code == 0
+    assert "search" in response.stdout
+    assert "cleanup" in response.stdout
+
+
 class _FakeEngine:
     def __init__(self) -> None:
         self.disposed = False
@@ -106,8 +116,16 @@ class _FakeRAGAgent:
 
 def test_rag_ask_json_returns_validated_result(monkeypatch: pytest.MonkeyPatch) -> None:
     engine = _FakeEngine()
+
+    @contextmanager
+    def managed_engine(_settings: Settings) -> Iterator[_FakeEngine]:
+        try:
+            yield engine
+        finally:
+            engine.dispose()
+
     monkeypatch.setattr("studypilot.cli._load_settings_or_exit", _settings)
-    monkeypatch.setattr("studypilot.cli.create_db_engine", lambda _settings: engine)
+    monkeypatch.setattr("studypilot.cli.managed_db_engine", managed_engine)
     monkeypatch.setattr(
         "studypilot.cli.build_live_rag_agent",
         lambda _settings, _engine: _FakeRAGAgent(),

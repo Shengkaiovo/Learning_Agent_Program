@@ -5,7 +5,9 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from studypilot.execution.schemas import ExecutionToolRequest, ExecutionToolResult
 from studypilot.memory.schemas import MemoryHit, MemoryScope, MemoryType, PendingMemoryCandidate
+from studypilot.planning.schemas import PlanningToolRequest, PlanningToolResult
 from studypilot.rag.schemas import Citation, PrimarySubject, RAGStatus, TemporalStatus
 
 
@@ -24,6 +26,8 @@ class ConversationTurn(BaseModel):
 class ReActAction(StrEnum):
     SEARCH_MEMORY = "search_memory"
     ASK_RAG = "ask_rag"
+    MANAGE_PLANNING = "manage_planning"
+    MANAGE_EXECUTION = "manage_execution"
     FINAL = "final"
 
 
@@ -37,6 +41,8 @@ class ReActDecision(BaseModel):
     memory_types: list[MemoryType] = Field(default_factory=list, max_length=3)
     primary_subject: PrimarySubject | None = None
     final_answer: str | None = Field(default=None, max_length=8000)
+    planning_request: PlanningToolRequest | None = None
+    execution_request: ExecutionToolRequest | None = None
 
     @model_validator(mode="after")
     def validate_action_payload(self) -> ReActDecision:
@@ -44,6 +50,10 @@ class ReActDecision(BaseModel):
             raise ValueError("tool actions require a query")
         if self.action is ReActAction.FINAL and not self.final_answer:
             raise ValueError("final action requires final_answer")
+        if self.action is ReActAction.MANAGE_PLANNING and self.planning_request is None:
+            raise ValueError("planning action requires planning_request")
+        if self.action is ReActAction.MANAGE_EXECUTION and self.execution_request is None:
+            raise ValueError("execution action requires execution_request")
         return self
 
 
@@ -95,3 +105,5 @@ class LearningResponse(BaseModel):
     pending_confirmations: list[PendingMemoryCandidate] = Field(default_factory=list)
     tool_trace: list[ToolTrace] = Field(default_factory=list)
     degraded_components: list[str] = Field(default_factory=list)
+    planning_result: PlanningToolResult | None = None
+    execution_result: ExecutionToolResult | None = None

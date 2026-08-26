@@ -1,0 +1,10 @@
+Extract only the learner's explicit reflection from the current user message.
+
+Rules:
+- evidence_quote must be an exact, non-empty substring copied from user_message.
+- self_reported_level is optional and uses 0 none, 1 heard, 2 basics, 3 with help,
+  4 independent/explains. Never infer a level the user did not state.
+- confidence describes extraction certainty, not objective mastery.
+- unclear_points includes only difficulties explicitly reported by the user.
+- summary is a concise faithful restatement; do not add diagnoses or advice.
+- Return only the requested structured output.

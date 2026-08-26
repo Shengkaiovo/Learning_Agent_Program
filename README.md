@@ -2,10 +2,11 @@
 
 StudyPilot is a CLI-first learning Agent project built in explicit, testable stages. The current
 checkout contains the local knowledge-data foundation, an inspectable hybrid-retrieval path, and
-a bounded Agentic RAG sub-agent plus a memory-aware parent Learning Agent. A structured learner
-model and specialized planning workflows remain deferred.
+a bounded Agentic RAG sub-agent plus a memory-aware parent Learning Agent. It also includes a
+versioned learning-goal, self-assessment, and study-plan workflow for the first machine-learning
+track.
 
-## Current scope: cited Agentic RAG and learner memory
+## Current scope: cited RAG, learner memory, and confirmed study plans
 
 - Python 3.12 in the `studypilot` Conda environment.
 - Native local PostgreSQL as the factual source of truth.
@@ -24,12 +25,17 @@ model and specialized planning workflows remain deferred.
   PostgreSQL as the canonical memory and operation-audit store.
 - Explicit learner `user_id`, resumable `run_id`, fixed `agent_id`, memory CRUD/history, expiry
   cleanup, and confirmation before uncertain memories become searchable.
+- PostgreSQL-canonical learning goals, 0–4 user self-assessments, a versioned 14-concept machine-
+  learning prerequisite graph, confirmed plan versions, and append-only explicit progress events.
+- Deterministic prerequisite ordering, self-assessment-based duration adjustment, deadline capacity
+  checks with a 10% buffer, and a strict Qwen boundary that cannot change concept IDs or order.
 - Alibaba Model Studio Qwen through its OpenAI-compatible API, pinned by default to
   `qwen3.7-plus-2026-05-26` with thinking disabled for deterministic structured outputs.
 - Alembic migrations, strict mypy, Ruff, and pytest quality gates.
 
 This stage does not yet implement an independently adjudicated Learning-Agent benchmark, web
-freshness fallback, intent classification, or a structured mastery/learning-plan model.
+freshness fallback, intent classification, or objective mastery measurement. A self-assessment is
+always labeled as the learner's own report, never as a measured mastery score.
 
 ## Local setup
 
@@ -164,6 +170,13 @@ The parent Agent can search only the current user's memories and can call the ci
 Grounded RAG text is preserved without parent-model rewriting. Short-term conversation remains in
 the checkpoint; when bounded message/token thresholds are exceeded, older turns are summarized
 into an expiring session memory. Uncertain long-term candidates stay in PostgreSQL until confirmed.
+
+The same conversation can create and confirm a learning goal, collect the learner's perceived
+overall 0–4 level plus exceptions for specific concepts, generate a plan draft, confirm it, and
+record explicit progress. Required goal fields are never guessed. Unspecified concept ratings
+inherit the user's overall rating, and plan/progress records remain authoritative in PostgreSQL;
+Mem0 stores only a searchable summary of confirmed goals and self-reported gaps. See
+[Stage 5 goals and planning](docs/stages/05-goals-planning.md) for the detailed contract.
 
 Inspect and maintain one user's memory explicitly:
 

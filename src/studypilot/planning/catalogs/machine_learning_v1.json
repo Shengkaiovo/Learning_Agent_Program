@@ -1,0 +1,36 @@
+{
+  "version": "machine_learning_v1",
+  "subject": "machine_learning",
+  "concepts": [
+    {"concept_id":"python_data_processing","subject":"machine_learning","name":"Python 数据处理","description":"使用 Python 和数组、表格数据完成基础数据处理。","difficulty":2,"estimated_minutes":180},
+    {"concept_id":"linear_algebra","subject":"machine_learning","name":"线性代数基础","description":"理解向量、矩阵、线性变换与矩阵乘法。","difficulty":2,"estimated_minutes":240},
+    {"concept_id":"probability_statistics","subject":"machine_learning","name":"概率与统计基础","description":"理解随机变量、分布、期望、方差与抽样。","difficulty":3,"estimated_minutes":300},
+    {"concept_id":"calculus_basics","subject":"machine_learning","name":"微积分基础","description":"理解导数、偏导数、梯度与链式法则。","difficulty":3,"estimated_minutes":240},
+    {"concept_id":"supervised_learning","subject":"machine_learning","name":"监督学习框架","description":"理解特征、标签、训练、验证与泛化。","difficulty":2,"estimated_minutes":180},
+    {"concept_id":"loss_functions","subject":"machine_learning","name":"损失函数","description":"理解常见回归与分类损失及其优化目标。","difficulty":3,"estimated_minutes":180},
+    {"concept_id":"gradient_descent","subject":"machine_learning","name":"梯度下降","description":"理解批量、随机和小批量梯度下降。","difficulty":3,"estimated_minutes":240},
+    {"concept_id":"linear_regression","subject":"machine_learning","name":"线性回归","description":"建立、训练并解释线性回归模型。","difficulty":2,"estimated_minutes":240},
+    {"concept_id":"logistic_regression","subject":"machine_learning","name":"逻辑回归","description":"理解概率输出、决策边界与二分类训练。","difficulty":3,"estimated_minutes":240},
+    {"concept_id":"regularization","subject":"machine_learning","name":"正则化","description":"理解过拟合以及 L1、L2 正则化。","difficulty":3,"estimated_minutes":180},
+    {"concept_id":"model_evaluation","subject":"machine_learning","name":"模型评估","description":"正确选择数据划分、指标和交叉验证。","difficulty":3,"estimated_minutes":300},
+    {"concept_id":"decision_trees","subject":"machine_learning","name":"决策树","description":"理解树的划分、剪枝和过拟合特征。","difficulty":2,"estimated_minutes":240},
+    {"concept_id":"ensemble_methods","subject":"machine_learning","name":"集成学习","description":"理解 bagging、boosting 与偏差方差权衡。","difficulty":4,"estimated_minutes":240},
+    {"concept_id":"random_forests","subject":"machine_learning","name":"随机森林","description":"理解随机森林的采样、特征随机化和预测聚合。","difficulty":3,"estimated_minutes":180}
+  ],
+  "edges": [
+    {"parent_concept_id":"linear_algebra","child_concept_id":"supervised_learning","relation_type":"prerequisite"},
+    {"parent_concept_id":"probability_statistics","child_concept_id":"supervised_learning","relation_type":"prerequisite"},
+    {"parent_concept_id":"supervised_learning","child_concept_id":"loss_functions","relation_type":"prerequisite"},
+    {"parent_concept_id":"calculus_basics","child_concept_id":"gradient_descent","relation_type":"prerequisite"},
+    {"parent_concept_id":"loss_functions","child_concept_id":"gradient_descent","relation_type":"prerequisite"},
+    {"parent_concept_id":"python_data_processing","child_concept_id":"linear_regression","relation_type":"prerequisite"},
+    {"parent_concept_id":"gradient_descent","child_concept_id":"linear_regression","relation_type":"prerequisite"},
+    {"parent_concept_id":"linear_regression","child_concept_id":"logistic_regression","relation_type":"prerequisite"},
+    {"parent_concept_id":"logistic_regression","child_concept_id":"regularization","relation_type":"prerequisite"},
+    {"parent_concept_id":"supervised_learning","child_concept_id":"model_evaluation","relation_type":"prerequisite"},
+    {"parent_concept_id":"supervised_learning","child_concept_id":"decision_trees","relation_type":"prerequisite"},
+    {"parent_concept_id":"decision_trees","child_concept_id":"ensemble_methods","relation_type":"prerequisite"},
+    {"parent_concept_id":"ensemble_methods","child_concept_id":"random_forests","relation_type":"prerequisite"},
+    {"parent_concept_id":"model_evaluation","child_concept_id":"random_forests","relation_type":"prerequisite"}
+  ]
+}

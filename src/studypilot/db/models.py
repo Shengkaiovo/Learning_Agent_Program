@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
     Computed,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -374,3 +375,340 @@ class MemoryOperation(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class LearningGoal(Base):
+    """A user-confirmed learning objective; Mem0 only mirrors its summary."""
+
+    __tablename__ = "learning_goals"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('draft', 'pending_confirmation', 'active', 'paused', "
+            "'completed', 'cancelled')",
+            name="ck_learning_goal_status",
+        ),
+        CheckConstraint("weekly_minutes > 0", name="ck_learning_goal_weekly_minutes"),
+        CheckConstraint("preferred_session_minutes > 0", name="ck_learning_goal_session_minutes"),
+        CheckConstraint(
+            "memory_sync_status IN ('pending', 'synced', 'failed', 'not_required')",
+            name="ck_learning_goal_memory_sync",
+        ),
+        Index("ix_learning_goals_user_status", "user_id", "status"),
+    )
+
+    goal_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("learner_users.user_id", ondelete="CASCADE"), nullable=False
+    )
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    subject: Mapped[str] = mapped_column(String(100), nullable=False)
+    target_outcome: Mapped[str] = mapped_column(Text, nullable=False)
+    current_background: Mapped[str | None] = mapped_column(Text)
+    deadline: Mapped[date] = mapped_column(Date, nullable=False)
+    weekly_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    preferred_session_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(30), nullable=False)
+    priority: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=3)
+    constraints: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False, default=dict)
+    memory_sync_status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class LearningConcept(Base):
+    """Controlled, versioned learning concept available to deterministic plans."""
+
+    __tablename__ = "learning_concepts"
+    __table_args__ = (
+        CheckConstraint("difficulty BETWEEN 1 AND 5", name="ck_learning_concept_difficulty"),
+        CheckConstraint("estimated_minutes > 0", name="ck_learning_concept_minutes"),
+        CheckConstraint("status IN ('active', 'deprecated')", name="ck_learning_concept_status"),
+        Index("ix_learning_concepts_subject", "subject", "status"),
+    )
+
+    concept_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(100), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    difficulty: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    estimated_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    version: Mapped[str] = mapped_column(String(30), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class LearningConceptEdge(Base):
+    """Directed prerequisite and grouping relation between controlled concepts."""
+
+    __tablename__ = "learning_concept_edges"
+    __table_args__ = (
+        CheckConstraint(
+            "relation_type IN ('prerequisite', 'related', 'part_of')",
+            name="ck_learning_concept_edge_relation",
+        ),
+        CheckConstraint("weight > 0 AND weight <= 1", name="ck_learning_concept_edge_weight"),
+    )
+
+    parent_concept_id: Mapped[str] = mapped_column(
+        ForeignKey("learning_concepts.concept_id", ondelete="CASCADE"), primary_key=True
+    )
+    child_concept_id: Mapped[str] = mapped_column(
+        ForeignKey("learning_concepts.concept_id", ondelete="CASCADE"), primary_key=True
+    )
+    relation_type: Mapped[str] = mapped_column(String(30), primary_key=True)
+    weight: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
+
+
+class LearnerSelfAssessment(Base):
+    """One versioned self-report, deliberately distinct from measured mastery."""
+
+    __tablename__ = "learner_self_assessments"
+    __table_args__ = (
+        CheckConstraint("overall_level BETWEEN 0 AND 4", name="ck_self_assessment_level"),
+        CheckConstraint(
+            "confidence >= 0 AND confidence <= 1", name="ck_self_assessment_confidence"
+        ),
+        CheckConstraint(
+            "status IN ('active', 'superseded', 'expired')",
+            name="ck_self_assessment_status",
+        ),
+        Index("ix_self_assessments_user_goal", "user_id", "goal_id", "status"),
+    )
+
+    assessment_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("learner_users.user_id", ondelete="CASCADE"), nullable=False
+    )
+    goal_id: Mapped[str] = mapped_column(
+        ForeignKey("learning_goals.goal_id", ondelete="CASCADE"), nullable=False
+    )
+    subject: Mapped[str] = mapped_column(String(100), nullable=False)
+    overall_level: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    practical_experience: Mapped[str | None] = mapped_column(Text)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class LearnerSelfAssessmentItem(Base):
+    """A self-reported level for one controlled concept."""
+
+    __tablename__ = "learner_self_assessment_items"
+    __table_args__ = (
+        CheckConstraint("self_reported_level BETWEEN 0 AND 4", name="ck_assessment_item_level"),
+        CheckConstraint(
+            "confidence >= 0 AND confidence <= 1", name="ck_assessment_item_confidence"
+        ),
+        UniqueConstraint("assessment_id", "concept_id", name="uq_assessment_concept"),
+    )
+
+    assessment_item_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    assessment_id: Mapped[str] = mapped_column(
+        ForeignKey("learner_self_assessments.assessment_id", ondelete="CASCADE"), nullable=False
+    )
+    concept_id: Mapped[str] = mapped_column(
+        ForeignKey("learning_concepts.concept_id"), nullable=False
+    )
+    self_reported_level: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False)
+    evidence_note: Mapped[str | None] = mapped_column(Text)
+    source_quote: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class StudyPlan(Base):
+    """An immutable-version learning plan generated from a goal and self-report."""
+
+    __tablename__ = "study_plans"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('draft', 'pending_confirmation', 'active', 'paused', "
+            "'completed', 'superseded', 'cancelled')",
+            name="ck_study_plan_status",
+        ),
+        CheckConstraint("version > 0", name="ck_study_plan_version"),
+        CheckConstraint("total_estimated_minutes > 0", name="ck_study_plan_minutes"),
+        UniqueConstraint("goal_id", "version", name="uq_study_plan_goal_version"),
+        Index("ix_study_plans_user_status", "user_id", "status"),
+    )
+
+    plan_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    goal_id: Mapped[str] = mapped_column(
+        ForeignKey("learning_goals.goal_id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("learner_users.user_id", ondelete="CASCADE"), nullable=False
+    )
+    assessment_id: Mapped[str] = mapped_column(
+        ForeignKey("learner_self_assessments.assessment_id"), nullable=False
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(30), nullable=False)
+    generation_source: Mapped[str] = mapped_column(String(50), nullable=False)
+    prompt_version: Mapped[str] = mapped_column(String(50), nullable=False)
+    input_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    total_estimated_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    target_end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    supersedes_plan_id: Mapped[str | None] = mapped_column(
+        ForeignKey("study_plans.plan_id", ondelete="SET NULL")
+    )
+    assumptions: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False, default=list)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class StudyPlanItem(Base):
+    """One concept-level item in an immutable plan version."""
+
+    __tablename__ = "study_plan_items"
+    __table_args__ = (
+        CheckConstraint("sequence > 0", name="ck_study_plan_item_sequence"),
+        CheckConstraint("estimated_minutes > 0", name="ck_study_plan_item_minutes"),
+        CheckConstraint(
+            "status IN ('not_started', 'in_progress', 'completed', 'skipped', "
+            "'blocked', 'cancelled')",
+            name="ck_study_plan_item_status",
+        ),
+        UniqueConstraint("plan_id", "sequence", name="uq_study_plan_item_sequence"),
+        UniqueConstraint("plan_id", "concept_id", name="uq_study_plan_item_concept"),
+        Index("ix_study_plan_items_plan_status", "plan_id", "status"),
+    )
+
+    plan_item_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    plan_id: Mapped[str] = mapped_column(
+        ForeignKey("study_plans.plan_id", ondelete="CASCADE"), nullable=False
+    )
+    concept_id: Mapped[str] = mapped_column(
+        ForeignKey("learning_concepts.concept_id"), nullable=False
+    )
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    learning_objective: Mapped[str] = mapped_column(Text, nullable=False)
+    estimated_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    scheduled_date: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="not_started")
+    completion_criteria: Mapped[str] = mapped_column(Text, nullable=False)
+    resource_query: Mapped[str] = mapped_column(Text, nullable=False)
+    strategy: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class LearningProgressEvent(Base):
+    """Append-only evidence for explicit learner progress changes."""
+
+    __tablename__ = "learning_progress_events"
+    __table_args__ = (
+        CheckConstraint(
+            "event_type IN ('started', 'completed', 'skipped', 'blocked', "
+            "'rescheduled', 'user_feedback', 'plan_revised')",
+            name="ck_learning_progress_event_type",
+        ),
+        Index("ix_learning_progress_user_created", "user_id", "created_at"),
+    )
+
+    event_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("learner_users.user_id", ondelete="CASCADE"), nullable=False
+    )
+    goal_id: Mapped[str] = mapped_column(
+        ForeignKey("learning_goals.goal_id", ondelete="CASCADE"), nullable=False
+    )
+    plan_id: Mapped[str] = mapped_column(
+        ForeignKey("study_plans.plan_id", ondelete="CASCADE"), nullable=False
+    )
+    plan_item_id: Mapped[str | None] = mapped_column(
+        ForeignKey("study_plan_items.plan_item_id", ondelete="CASCADE")
+    )
+    event_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    source: Mapped[str] = mapped_column(String(50), nullable=False)
+    event_data: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class LearningSession(Base):
+    """One bounded attempt to execute a canonical study-plan item."""
+
+    __tablename__ = "learning_sessions"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('active', 'completed', 'blocked', 'abandoned')",
+            name="ck_learning_session_status",
+        ),
+        Index("ix_learning_sessions_user_started", "user_id", "started_at"),
+        Index(
+            "uq_learning_sessions_user_active",
+            "user_id",
+            unique=True,
+            postgresql_where=text("status = 'active'"),
+        ),
+    )
+
+    session_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("learner_users.user_id", ondelete="CASCADE"), nullable=False
+    )
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("agent_runs.run_id", ondelete="SET NULL"))
+    goal_id: Mapped[str] = mapped_column(
+        ForeignKey("learning_goals.goal_id", ondelete="CASCADE"), nullable=False
+    )
+    plan_id: Mapped[str] = mapped_column(
+        ForeignKey("study_plans.plan_id", ondelete="CASCADE"), nullable=False
+    )
+    plan_item_id: Mapped[str] = mapped_column(
+        ForeignKey("study_plan_items.plan_item_id", ondelete="CASCADE"), nullable=False
+    )
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class LearningSessionEvent(Base):
+    """Typed append-only evidence produced during one learning session."""
+
+    __tablename__ = "learning_session_events"
+    __table_args__ = (
+        CheckConstraint(
+            "event_type IN ('started', 'rag_answer', 'rag_failed', 'reflection', "
+            "'completed', 'blocked', 'abandoned')",
+            name="ck_learning_session_event_type",
+        ),
+        UniqueConstraint("session_id", "idempotency_key", name="uq_session_event_idempotency"),
+        Index("ix_learning_session_events_session_created", "session_id", "created_at"),
+    )
+
+    event_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    session_id: Mapped[str] = mapped_column(
+        ForeignKey("learning_sessions.session_id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("learner_users.user_id", ondelete="CASCADE"), nullable=False
+    )
+    event_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    event_data: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(100), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
