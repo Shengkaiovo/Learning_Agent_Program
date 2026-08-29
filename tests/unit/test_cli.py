@@ -80,6 +80,14 @@ def test_memory_commands_are_registered_from_submodule() -> None:
     assert "cleanup" in response.stdout
 
 
+def test_rag_stability_command_exposes_bounded_repetitions() -> None:
+    response = runner.invoke(app, ["eval", "rag-stability", "--help"])
+
+    assert response.exit_code == 0
+    assert "--repetitions" in response.stdout
+    assert "Independent runs per frozen" in response.stdout
+
+
 class _FakeEngine:
     def __init__(self) -> None:
         self.disposed = False

@@ -12,7 +12,9 @@ from studypilot.evaluation.rag import (
     RAGEvaluationCase,
     RAGJudgeAssessment,
     evaluate_rag,
+    evaluate_rag_stability,
     load_rag_cases,
+    write_rag_stability_report,
 )
 from studypilot.rag.schemas import (
     Citation,
@@ -129,6 +131,23 @@ def _refusal_result() -> RAGResult:
     )
 
 
+def _failed_result() -> RAGResult:
+    return RAGResult(
+        status=RAGStatus.FAILED,
+        answer=None,
+        citations=[],
+        temporal_status=TemporalStatus.INSUFFICIENT,
+        freshness_notes=[],
+        original_query="What changed today?",
+        final_query="What changed today?",
+        used_queries=["What changed today?"],
+        retrieval_attempts=0,
+        answer_attempts=0,
+        missing_information=["model call failed"],
+        error_code=ErrorCode.INVALID_MODEL_OUTPUT,
+    )
+
+
 def test_evaluate_rag_aggregates_answer_and_refusal_metrics() -> None:
     cases = [
         RAGEvaluationCase(
@@ -166,6 +185,28 @@ def test_evaluate_rag_aggregates_answer_and_refusal_metrics() -> None:
     assert report.metrics["citation_resolvable_rate"] == 1.0
     assert report.metrics["temporal_status_accuracy"] == 1.0
     assert report.metrics["judge_pass_rate"] == 1.0
+
+
+def test_failed_pipeline_does_not_count_as_correct_refusal() -> None:
+    case = RAGEvaluationCase(
+        case_id="refusal-failed",
+        question="What changed today?",
+        expected_outcome=ExpectedOutcome.REFUSE,
+        acceptable_temporal_statuses=[TemporalStatus.INSUFFICIENT],
+        rationale="Needs current evidence.",
+    )
+
+    report = evaluate_rag(
+        benchmark="failed-refusal",
+        cases=[case],
+        agent=_Agent([_failed_result()]),
+        chunk_repository=_Repository(),
+    )
+
+    assert report.runs[0].checks.outcome_correct is False
+    assert report.metrics["outcome_accuracy"] == 0.0
+    assert report.metrics["refusal_recall"] == 0.0
+    assert report.metrics["pipeline_failure_rate"] == 1.0
 
 
 def test_case_loader_rejects_duplicate_ids(tmp_path: Path) -> None:
@@ -231,3 +272,77 @@ def test_evaluation_fails_before_agent_when_known_source_is_missing() -> None:
             agent=_Agent([_grounded_result()]),
             chunk_repository=_MissingRepository(),
         )
+
+
+def test_stability_evaluation_exposes_false_negative_distribution(tmp_path: Path) -> None:
+    case = RAGEvaluationCase(
+        case_id="unstable-answerable",
+        question="How do generators save memory?",
+        primary_subject="programming",
+        expected_outcome=ExpectedOutcome.GROUNDED,
+        acceptable_temporal_statuses=[TemporalStatus.NOT_APPLICABLE],
+        known_evidence_chunk_ids=["known-1"],
+        rationale="Known source.",
+    )
+
+    report = evaluate_rag_stability(
+        benchmark="stability-test",
+        cases=[case],
+        repetitions=3,
+        agent=_Agent([_grounded_result(), _refusal_result(), _grounded_result()]),
+        chunk_repository=_Repository(),
+    )
+
+    assert report.total_runs == 3
+    assert report.metrics["answerable_grounded_rate"] == pytest.approx(2 / 3)
+    assert report.metrics["status_consistency_rate"] == 0.0
+    assert report.metrics["unstable_case_rate"] == 1.0
+    assert report.cases[0].status_counts == {"grounded": 2, "insufficient_evidence": 1}
+    assert report.cases[0].expected_outcome_rate == pytest.approx(2 / 3)
+    assert report.cases[0].status_consistent is False
+    output = tmp_path / "stability.json"
+    write_rag_stability_report(output, report)
+    assert "unstable-answerable" in output.read_text(encoding="utf-8")
+
+
+def test_stability_evaluation_rejects_uncontrolled_repetition_count() -> None:
+    with pytest.raises(ValueError, match="between 2 and 10"):
+        evaluate_rag_stability(
+            benchmark="invalid",
+            cases=[],
+            repetitions=1,
+            agent=_Agent([]),
+            chunk_repository=_Repository(),
+        )
+
+
+def test_versioned_stability_cases_are_valid() -> None:
+    path = Path("eval/rag/studypilot_rag_stability_v1_cases.jsonl")
+
+    cases = load_rag_cases(path)
+
+    assert len(cases) == 3
+    assert cases[0].retrieval_context is not None
+    assert cases[0].question.startswith("随机森林为什么通常能降低预测方差")
+    assert {case.expected_outcome for case in cases} == {
+        ExpectedOutcome.GROUNDED,
+        ExpectedOutcome.REFUSE,
+    }
+
+
+def test_false_refusal_remediation_cases_preserve_sources_and_control() -> None:
+    path = Path("eval/rag/studypilot_rag_false_refusal_v1_cases.jsonl")
+
+    cases = load_rag_cases(path)
+
+    assert len(cases) == 5
+    assert sum(case.expected_outcome is ExpectedOutcome.GROUNDED for case in cases) == 4
+    assert sum(case.expected_outcome is ExpectedOutcome.REFUSE for case in cases) == 1
+    assert {case.source_case_id for case in cases} == {
+        "rag-v2-ml-008",
+        "rag-v2-ml-009",
+        "rag-v2-ml-010",
+        "rag-v2-ml-011",
+        "rag-v2-refuse-001",
+    }
+    assert all(case.review_status.value == "assistant_reviewed" for case in cases)

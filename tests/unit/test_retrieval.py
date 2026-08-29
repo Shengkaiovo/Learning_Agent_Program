@@ -151,6 +151,41 @@ def test_reranker_reorders_fused_candidates() -> None:
     assert results[0].fusion_score is not None
 
 
+class RecordingRepository:
+    def __init__(self) -> None:
+        self.requests: list[list[str]] = []
+
+    def fetch(self, chunk_ids: Sequence[str]) -> dict[str, ChunkRecord]:
+        self.requests.append(list(chunk_ids))
+        return {
+            "a": _record("a", "doc-1"),
+            "b": _record("b", "doc-1"),
+            "c": _record("c", "doc-2"),
+        }
+
+
+def test_existing_candidates_are_deduplicated_and_reranked_for_original_question() -> None:
+    repository = RecordingRepository()
+    service = RetrievalService(
+        embedder=FakeEmbedder(),
+        vector_searcher=FakeSearcher(),
+        chunk_repository=repository,
+        reranker=FakeReranker(),
+        max_chunks_per_document=1,
+    )
+
+    results = service.rerank_existing(
+        "gradient descent",
+        ["a", "b", "a", "c"],
+        top_k=2,
+    )
+
+    assert repository.requests == [["a", "b", "c"]]
+    assert [result.chunk_id for result in results] == ["b", "c"]
+    assert [result.rank for result in results] == [1, 2]
+    assert [result.reranker_score for result in results] == [0.9, 0.9]
+
+
 def test_reranker_text_includes_structure_and_source_text() -> None:
     text = reranker_text(_record("a", "doc-1"))
 

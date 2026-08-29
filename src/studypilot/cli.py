@@ -24,7 +24,13 @@ from studypilot.evaluation.memory import (
     write_memory_report,
 )
 from studypilot.evaluation.memory_live import LiveMemoryEvaluationTarget
-from studypilot.evaluation.rag import evaluate_rag, load_rag_cases, write_rag_report
+from studypilot.evaluation.rag import (
+    evaluate_rag,
+    evaluate_rag_stability,
+    load_rag_cases,
+    write_rag_report,
+    write_rag_stability_report,
+)
 from studypilot.evaluation.retrieval import (
     EvidenceCase,
     Retriever,
@@ -329,6 +335,74 @@ def evaluate_rag_command(
                     "case_count": report.case_count,
                     "judge_enabled": report.judge_enabled,
                     "metrics": report.metrics,
+                    "output_path": str(output_path),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+
+
+@eval_app.command("rag-stability")
+def evaluate_rag_stability_command(
+    cases_path: Annotated[
+        Path,
+        typer.Option(help="Versioned RAG stability cases JSONL."),
+    ] = Path("eval/rag/studypilot_rag_stability_v1_cases.jsonl"),
+    output_path: Annotated[
+        Path,
+        typer.Option(help="Ignored detailed RAG stability output."),
+    ] = Path("data/processed/stage6_rag_stability.json"),
+    repetitions: Annotated[
+        int,
+        typer.Option(min=2, max=10, help="Independent runs per frozen case."),
+    ] = 3,
+    limit: Annotated[
+        int | None,
+        typer.Option(min=1, help="Optional bounded number of paid stability cases."),
+    ] = None,
+    offset: Annotated[
+        int,
+        typer.Option(min=0, help="Zero-based case offset."),
+    ] = 0,
+) -> None:
+    """Measure repeated Agentic RAG outcome stability without masking false negatives."""
+
+    settings = _load_settings_or_exit()
+    cases = load_rag_cases(cases_path)[offset:]
+    if limit is not None:
+        cases = cases[:limit]
+    if not cases:
+        typer.echo("No RAG stability cases selected.", err=True)
+        raise typer.Exit(code=2)
+    with managed_db_engine(settings) as engine:
+        model = QwenOpenAICompatibleModel(settings)
+        report = evaluate_rag_stability(
+            benchmark=cases_path.stem,
+            cases=cases,
+            repetitions=repetitions,
+            agent=build_live_rag_agent(settings, engine, model=model),
+            chunk_repository=PostgresChunkRepository(engine),
+            usage_providers=[model],
+        )
+        write_rag_stability_report(output_path, report)
+        typer.echo(
+            json.dumps(
+                {
+                    "benchmark": report.benchmark,
+                    "case_count": report.case_count,
+                    "repetitions": report.repetitions,
+                    "total_runs": report.total_runs,
+                    "metrics": report.metrics,
+                    "cases": [
+                        {
+                            "case_id": item.case_id,
+                            "status_counts": item.status_counts,
+                            "expected_outcome_rate": item.expected_outcome_rate,
+                            "status_consistent": item.status_consistent,
+                        }
+                        for item in report.cases
+                    ],
                     "output_path": str(output_path),
                 },
                 ensure_ascii=False,

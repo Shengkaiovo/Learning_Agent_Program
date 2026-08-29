@@ -36,6 +36,7 @@ class RAGEvaluationCase(BaseModel):
 
     case_id: str = Field(min_length=1)
     question: str = Field(min_length=1)
+    retrieval_context: str | None = Field(default=None, min_length=1, max_length=4000)
     primary_subject: PrimarySubject | None = None
     expected_outcome: ExpectedOutcome
     acceptable_temporal_statuses: list[TemporalStatus] = Field(default_factory=list)
@@ -106,6 +107,29 @@ class RAGEvaluationReport(BaseModel):
     runs: list[RAGCaseRun]
 
 
+class RAGStabilityCaseSummary(BaseModel):
+    case_id: str
+    expected_outcome: ExpectedOutcome
+    repetitions: int = Field(ge=2)
+    status_counts: dict[str, int]
+    temporal_status_counts: dict[str, int]
+    error_code_counts: dict[str, int]
+    expected_outcome_rate: float = Field(ge=0, le=1)
+    status_consistent: bool
+    temporal_status_consistent: bool
+    known_source_hit_rate: float | None = Field(default=None, ge=0, le=1)
+
+
+class RAGStabilityReport(BaseModel):
+    benchmark: str
+    case_count: int = Field(ge=0)
+    repetitions: int = Field(ge=2)
+    total_runs: int = Field(ge=0)
+    metrics: dict[str, float]
+    cases: list[RAGStabilityCaseSummary]
+    runs: list[RAGCaseRun]
+
+
 class RAGInvoker(Protocol):
     def invoke(self, request: RAGRequest) -> RAGResult: ...
 
@@ -156,7 +180,11 @@ def evaluate_rag(
         usage_before = _total_usage(usage_providers)
         started = perf_counter()
         result = agent.invoke(
-            RAGRequest(question=case.question, primary_subject=case.primary_subject)
+            RAGRequest(
+                question=case.question,
+                retrieval_context=case.retrieval_context,
+                primary_subject=case.primary_subject,
+            )
         )
         latency_ms = (perf_counter() - started) * 1000
         cited_ids = [citation.chunk_id for citation in result.citations]
@@ -177,7 +205,7 @@ def evaluate_rag(
             else None
         )
         expected_grounded = case.expected_outcome is ExpectedOutcome.GROUNDED
-        outcome_correct = (result.status is RAGStatus.GROUNDED) is expected_grounded
+        outcome_correct = _outcome_matches(case.expected_outcome, result.status)
         temporal_correct = (
             result.temporal_status in case.acceptable_temporal_statuses
             if case.acceptable_temporal_statuses
@@ -212,6 +240,75 @@ def evaluate_rag(
         case_count=len(cases),
         judge_enabled=judge_model is not None,
         metrics=_aggregate_metrics(cases, runs),
+        runs=runs,
+    )
+
+
+def _outcome_matches(expected: ExpectedOutcome, actual: RAGStatus) -> bool:
+    if expected is ExpectedOutcome.GROUNDED:
+        return actual is RAGStatus.GROUNDED
+    return actual is RAGStatus.INSUFFICIENT_EVIDENCE
+
+
+def evaluate_rag_stability(
+    *,
+    benchmark: str,
+    cases: Sequence[RAGEvaluationCase],
+    repetitions: int,
+    agent: RAGInvoker,
+    chunk_repository: EvaluationChunkRepository,
+    usage_providers: Sequence[ModelUsageProvider] = (),
+) -> RAGStabilityReport:
+    """Repeat frozen cases independently and expose outcome variance without masking it."""
+
+    if repetitions < 2 or repetitions > 10:
+        raise ValueError("stability repetitions must be between 2 and 10")
+    runs: list[RAGCaseRun] = []
+    for _ in range(repetitions):
+        report = evaluate_rag(
+            benchmark=benchmark,
+            cases=cases,
+            agent=agent,
+            chunk_repository=chunk_repository,
+            usage_providers=usage_providers,
+        )
+        runs.extend(report.runs)
+
+    summaries: list[RAGStabilityCaseSummary] = []
+    for case in cases:
+        case_runs = [run for run in runs if run.case_id == case.case_id]
+        statuses = [run.result.status.value for run in case_runs]
+        temporal_statuses = [run.result.temporal_status.value for run in case_runs]
+        error_codes = [
+            run.result.error_code.value if run.result.error_code is not None else "none"
+            for run in case_runs
+        ]
+        known_hits = [
+            run.checks.known_source_hit
+            for run in case_runs
+            if run.checks.known_source_hit is not None
+        ]
+        summaries.append(
+            RAGStabilityCaseSummary(
+                case_id=case.case_id,
+                expected_outcome=case.expected_outcome,
+                repetitions=repetitions,
+                status_counts=_counts(statuses),
+                temporal_status_counts=_counts(temporal_statuses),
+                error_code_counts=_counts(error_codes),
+                expected_outcome_rate=_bool_mean([run.checks.outcome_correct for run in case_runs]),
+                status_consistent=len(set(statuses)) <= 1,
+                temporal_status_consistent=len(set(temporal_statuses)) <= 1,
+                known_source_hit_rate=_bool_mean(known_hits) if known_hits else None,
+            )
+        )
+    return RAGStabilityReport(
+        benchmark=benchmark,
+        case_count=len(cases),
+        repetitions=repetitions,
+        total_runs=len(runs),
+        metrics=_aggregate_stability_metrics(cases, summaries, runs),
+        cases=summaries,
         runs=runs,
     )
 
@@ -341,6 +438,66 @@ def _aggregate_metrics(
     return metrics
 
 
+def _aggregate_stability_metrics(
+    cases: Sequence[RAGEvaluationCase],
+    summaries: Sequence[RAGStabilityCaseSummary],
+    runs: Sequence[RAGCaseRun],
+) -> dict[str, float]:
+    if not runs:
+        return {}
+    answerable_ids = {
+        case.case_id for case in cases if case.expected_outcome is ExpectedOutcome.GROUNDED
+    }
+    refusal_ids = {
+        case.case_id for case in cases if case.expected_outcome is ExpectedOutcome.REFUSE
+    }
+    answerable = [run for run in runs if run.case_id in answerable_ids]
+    refusals = [run for run in runs if run.case_id in refusal_ids]
+    known_hits = [
+        run.checks.known_source_hit for run in answerable if run.checks.known_source_hit is not None
+    ]
+    latencies = sorted(run.latency_ms for run in runs)
+    metrics = {
+        "outcome_accuracy": _bool_mean([run.checks.outcome_correct for run in runs]),
+        "status_consistency_rate": _bool_mean([summary.status_consistent for summary in summaries]),
+        "temporal_status_consistency_rate": _bool_mean(
+            [summary.temporal_status_consistent for summary in summaries]
+        ),
+        "unstable_case_rate": _rate(
+            sum(not summary.status_consistent for summary in summaries), len(summaries)
+        ),
+        "pipeline_failure_rate": _rate(
+            sum(run.result.status is RAGStatus.FAILED for run in runs), len(runs)
+        ),
+        "latency_ms_mean": mean(latencies),
+        "latency_ms_p95": _percentile(latencies, 0.95),
+    }
+    if answerable:
+        metrics["answerable_grounded_rate"] = _rate(
+            sum(run.result.status is RAGStatus.GROUNDED for run in answerable),
+            len(answerable),
+        )
+    if refusals:
+        metrics["refusal_recall"] = _rate(
+            sum(run.result.status is RAGStatus.INSUFFICIENT_EVIDENCE for run in refusals),
+            len(refusals),
+        )
+    if known_hits:
+        metrics["known_source_hit_rate"] = _bool_mean(known_hits)
+    usage_rows = [run.usage for run in runs if run.usage is not None]
+    if usage_rows:
+        metrics.update(
+            {
+                "model_calls_total": float(sum(row.calls for row in usage_rows)),
+                "prompt_tokens_total": float(sum(row.prompt_tokens for row in usage_rows)),
+                "completion_tokens_total": float(sum(row.completion_tokens for row in usage_rows)),
+                "tokens_total": float(sum(row.total_tokens for row in usage_rows)),
+                "tokens_mean_per_run": mean(row.total_tokens for row in usage_rows),
+            }
+        )
+    return metrics
+
+
 def _total_usage(providers: Sequence[ModelUsageProvider]) -> ModelUsage:
     total = ModelUsage()
     for provider in providers:
@@ -350,6 +507,10 @@ def _total_usage(providers: Sequence[ModelUsageProvider]) -> ModelUsage:
 
 def _bool_mean(values: Sequence[bool]) -> float:
     return _rate(sum(values), len(values))
+
+
+def _counts(values: Sequence[str]) -> dict[str, int]:
+    return {value: values.count(value) for value in dict.fromkeys(values)}
 
 
 def _rate(numerator: int, denominator: int) -> float:
@@ -367,5 +528,10 @@ def _percentile(values: Sequence[float], percentile: float) -> float:
 
 
 def write_rag_report(path: Path, report: RAGEvaluationReport) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+
+
+def write_rag_stability_report(path: Path, report: RAGStabilityReport) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(report.model_dump_json(indent=2), encoding="utf-8")

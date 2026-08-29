@@ -41,7 +41,7 @@ RouteAfterTemporal = Literal[
     "finalize_insufficient",
     "finalize_failed",
 ]
-RouteAfterRewrite = Literal["retrieve", "finalize_failed"]
+RouteAfterRewrite = Literal["retrieve", "finalize_insufficient", "finalize_failed"]
 RouteAfterCitation = Literal["complete", "generate_answer", "finalize_failed"]
 
 
@@ -60,15 +60,17 @@ class RAGWorkflowNodes:
 
     def initialize(self, state: RAGState) -> dict[str, object]:
         question = state["question"]
+        initial_query = state.get("retrieval_context") or question
         return {
-            "current_query": question,
-            "used_queries": [question],
+            "current_query": initial_query,
+            "used_queries": [initial_query],
             "retrieval_attempts": 0,
             "answer_attempts": 0,
             "retrieved_evidence": [],
             "citation_error": None,
             "fatal_error_code": None,
             "fatal_error_detail": None,
+            "rewrite_rejected": None,
         }
 
     def analyze_temporal_requirement(self, state: RAGState) -> dict[str, object]:
@@ -94,6 +96,14 @@ class RAGWorkflowNodes:
                 query=state["current_query"],
                 primary_subject=state.get("primary_subject"),
             )
+            evidence = result.evidence
+            previous = state.get("retrieved_evidence", [])
+            if previous:
+                evidence = self._search_tool.consolidate(
+                    question=state["question"],
+                    evidence=[*previous, *evidence],
+                    primary_subject=state.get("primary_subject"),
+                ).evidence
         except Exception:
             return {
                 "retrieval_attempts": attempts,
@@ -103,7 +113,7 @@ class RAGWorkflowNodes:
             }
         return {
             "retrieval_attempts": attempts,
-            "retrieved_evidence": result.evidence,
+            "retrieved_evidence": evidence,
             "evidence_assessment": None,
             "temporal_assessment": None,
             "answer_draft": None,
@@ -127,7 +137,7 @@ class RAGWorkflowNodes:
                     reason="The retrieval result was empty.",
                 )
             }
-        prompt = load_prompt("evidence_grader_v1.txt").format(
+        prompt = load_prompt("evidence_grader_v2.txt").format(
             question=state["question"],
             current_query=state["current_query"],
             evidence=format_evidence(evidence),
@@ -231,7 +241,7 @@ class RAGWorkflowNodes:
         if temporal_assessment is not None:
             missing.extend(temporal_assessment.freshness_notes)
             reason = temporal_assessment.reason
-        prompt = load_prompt("query_rewriter_v1.txt").format(
+        prompt = load_prompt("query_rewriter_v2.txt").format(
             question=state["question"],
             current_query=state["current_query"],
             temporal_requirement=state["temporal_requirement"].model_dump_json(),
@@ -247,18 +257,25 @@ class RAGWorkflowNodes:
             )
         except Exception as error:
             return self._fatal_model_error(error)
-        if rewritten.query.casefold() == state["current_query"].casefold():
-            return self._invalid_model_output("query rewriter repeated the previous query")
+        rejection = _unsafe_rewrite_reason(
+            rewritten.query,
+            previous_query=state["current_query"],
+        )
+        if rejection is not None:
+            return {"rewrite_rejected": rejection}
         return {
             "current_query": rewritten.query,
             "used_queries": [*state["used_queries"], rewritten.query],
             "evidence_assessment": None,
             "temporal_assessment": None,
+            "rewrite_rejected": None,
         }
 
     def route_after_rewrite(self, state: RAGState) -> RouteAfterRewrite:
         if state.get("fatal_error_code"):
             return "finalize_failed"
+        if state.get("rewrite_rejected"):
+            return "finalize_insufficient"
         return "retrieve"
 
     def generate_answer(self, state: RAGState) -> dict[str, object]:
@@ -349,6 +366,9 @@ class RAGWorkflowNodes:
         missing = list(evidence_assessment.missing_information)
         if temporal_assessment is not None:
             missing.extend(temporal_assessment.freshness_notes)
+        rewrite_rejected = state.get("rewrite_rejected")
+        if rewrite_rejected:
+            missing.append(rewrite_rejected)
         return {
             "result": RAGResult(
                 status=RAGStatus.INSUFFICIENT_EVIDENCE,
@@ -429,6 +449,7 @@ class RAGAgent:
             self._graph.invoke(
                 {
                     "question": request.question,
+                    "retrieval_context": request.retrieval_context,
                     "primary_subject": request.primary_subject,
                 }
             ),
@@ -478,3 +499,24 @@ def build_rag_agent(
     builder.add_edge("finalize_insufficient", END)
     builder.add_edge("finalize_failed", END)
     return RAGAgent(builder.compile())
+
+
+def _unsafe_rewrite_reason(query: str, *, previous_query: str) -> str | None:
+    normalized = " ".join(query.casefold().split())
+    previous = " ".join(previous_query.casefold().split())
+    if normalized == previous:
+        return "query rewriter repeated the previous query"
+    if len(query) > 500 or len(query.split()) > 60:
+        return "query rewriter produced an overlong query"
+    metadata_markers = {
+        "bibliography",
+        "citation",
+        "doi",
+        "isbn",
+        "page number",
+        "publisher",
+        "reference",
+    }
+    if sum(marker in normalized for marker in metadata_markers) >= 2:
+        return "query rewriter produced a metadata keyword list"
+    return None

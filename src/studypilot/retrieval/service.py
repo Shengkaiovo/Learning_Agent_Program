@@ -169,6 +169,74 @@ class RetrievalService:
                 break
         return results
 
+    def rerank_existing(
+        self,
+        question: str,
+        chunk_ids: Sequence[str],
+        *,
+        top_k: int = 5,
+    ) -> list[RetrievedChunk]:
+        """Deduplicate and rerank previously retrieved chunks for the original question."""
+
+        normalized_question = question.strip()
+        if not normalized_question:
+            raise ValueError("question must not be empty")
+        if not 1 <= top_k <= 50:
+            raise ValueError("top_k must be between 1 and 50")
+        unique_ids = list(dict.fromkeys(chunk_ids))
+        records_by_id = self._chunk_repository.fetch(unique_ids)
+        records = [records_by_id[chunk_id] for chunk_id in unique_ids if chunk_id in records_by_id]
+        ranked: list[tuple[ChunkRecord, float | None, int]]
+        if self._reranker is None:
+            ranked = [(record, None, index) for index, record in enumerate(records)]
+        else:
+            scores = self._reranker.score(normalized_question, records)
+            if len(scores) != len(records):
+                raise ValueError("reranker must return one score per candidate")
+            ranked = [
+                (record, score, index)
+                for index, (record, score) in enumerate(zip(records, scores, strict=True))
+            ]
+            ranked.sort(
+                key=lambda item: (
+                    -(item[1] if item[1] is not None else 0.0),
+                    item[2],
+                    item[0].chunk_id,
+                )
+            )
+
+        results: list[RetrievedChunk] = []
+        document_counts: dict[str, int] = {}
+        for record, reranker_score, original_index in ranked:
+            count = document_counts.get(record.document_id, 0)
+            if count >= self._max_chunks_per_document:
+                continue
+            document_counts[record.document_id] = count + 1
+            fallback_score = 1.0 / (original_index + 1)
+            results.append(
+                RetrievedChunk(
+                    rank=len(results) + 1,
+                    score=reranker_score if reranker_score is not None else fallback_score,
+                    chunk_id=record.chunk_id,
+                    document_id=record.document_id,
+                    title=record.title,
+                    section_path=record.section_path,
+                    content_type=record.content_type,
+                    chunk_text=record.chunk_text,
+                    token_count=record.token_count,
+                    domain=record.domain,
+                    primary_subject=record.primary_subject,
+                    source_name=record.source_name,
+                    dataset_revision=record.dataset_revision,
+                    dataset_downloaded_at=record.dataset_downloaded_at,
+                    source_url=record.source_url,
+                    reranker_score=reranker_score,
+                )
+            )
+            if len(results) == top_k:
+                break
+        return results
+
     def _query_vector(self, question: str) -> list[float]:
         if self._embedder is None:
             raise ValueError("dense retrieval embedder is not configured")

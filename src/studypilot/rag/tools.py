@@ -4,7 +4,7 @@ from typing import Protocol
 
 from studypilot.rag.schemas import Evidence, PrimarySubject, SearchKnowledgeResult
 from studypilot.retrieval.service import RetrievalService
-from studypilot.retrieval.types import RetrievalMode
+from studypilot.retrieval.types import RetrievalMode, RetrievedChunk
 
 FINAL_EVIDENCE_LIMIT = 5
 
@@ -14,6 +14,14 @@ class TextbookKnowledgeSearch(Protocol):
         self,
         *,
         query: str,
+        primary_subject: PrimarySubject | None,
+    ) -> SearchKnowledgeResult: ...
+
+    def consolidate(
+        self,
+        *,
+        question: str,
+        evidence: list[Evidence],
         primary_subject: PrimarySubject | None,
     ) -> SearchKnowledgeResult: ...
 
@@ -37,7 +45,37 @@ class SearchTextbookKnowledgeTool:
             primary_subject=primary_subject,
             mode=RetrievalMode.HYBRID,
         )
-        evidence = [
+        evidence = self._to_evidence(results)
+        return SearchKnowledgeResult(
+            query=query,
+            primary_subject=primary_subject,
+            evidence=evidence,
+            result_count=len(evidence),
+        )
+
+    def consolidate(
+        self,
+        *,
+        question: str,
+        evidence: list[Evidence],
+        primary_subject: PrimarySubject | None,
+    ) -> SearchKnowledgeResult:
+        results = self._service.rerank_existing(
+            question,
+            [item.chunk_id for item in evidence],
+            top_k=FINAL_EVIDENCE_LIMIT,
+        )
+        consolidated = self._to_evidence(results)
+        return SearchKnowledgeResult(
+            query=question,
+            primary_subject=primary_subject,
+            evidence=consolidated,
+            result_count=len(consolidated),
+        )
+
+    @staticmethod
+    def _to_evidence(results: list[RetrievedChunk]) -> list[Evidence]:
+        return [
             Evidence(
                 alias=f"C{index}",
                 rank=result.rank,
@@ -57,9 +95,3 @@ class SearchTextbookKnowledgeTool:
             )
             for index, result in enumerate(results, start=1)
         ]
-        return SearchKnowledgeResult(
-            query=query,
-            primary_subject=primary_subject,
-            evidence=evidence,
-            result_count=len(evidence),
-        )

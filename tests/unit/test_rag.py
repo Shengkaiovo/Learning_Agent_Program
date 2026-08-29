@@ -12,8 +12,9 @@ from pydantic import BaseModel, SecretStr
 
 from studypilot.config import Settings
 from studypilot.rag.context import validate_and_build_citations
-from studypilot.rag.graph import build_rag_agent
+from studypilot.rag.graph import _unsafe_rewrite_reason, build_rag_agent
 from studypilot.rag.model import QwenOpenAICompatibleModel
+from studypilot.rag.prompts.loader import load_prompt
 from studypilot.rag.schemas import (
     ErrorCode,
     Evidence,
@@ -40,6 +41,7 @@ class FakeStructuredModel:
             grouped[type(response)].append(response)
         self._responses = grouped
         self.calls: list[type[BaseModel]] = []
+        self.user_prompts: defaultdict[type[BaseModel], list[str]] = defaultdict(list)
 
     def invoke_structured(
         self,
@@ -53,6 +55,7 @@ class FakeStructuredModel:
         assert user_prompt
         assert max_output_tokens > 0
         self.calls.append(response_model)
+        self.user_prompts[response_model].append(user_prompt)
         response = self._responses[response_model].popleft()
         return cast(StructuredOutput, response)
 
@@ -64,6 +67,7 @@ class FakeSearchTool:
     ) -> None:
         self._results = deque(results)
         self.queries: list[str] = []
+        self.consolidations: list[tuple[str, list[str]]] = []
 
     def invoke(
         self,
@@ -81,17 +85,43 @@ class FakeSearchTool:
             result_count=len(evidence),
         )
 
+    def consolidate(
+        self,
+        *,
+        question: str,
+        evidence: list[Evidence],
+        primary_subject: PrimarySubject | None,
+    ) -> SearchKnowledgeResult:
+        assert primary_subject in {None, "machine_learning"}
+        self.consolidations.append((question, [item.chunk_id for item in evidence]))
+        unique = list({item.chunk_id: item for item in evidence}.values())[:5]
+        consolidated = [
+            item.model_copy(update={"alias": f"C{index}", "rank": index})
+            for index, item in enumerate(unique, start=1)
+        ]
+        return SearchKnowledgeResult(
+            query=question,
+            primary_subject=primary_subject,
+            evidence=consolidated,
+            result_count=len(consolidated),
+        )
 
-def _evidence(alias: str = "C1") -> Evidence:
+
+def _evidence(
+    alias: str = "C1",
+    *,
+    chunk_id: str | None = None,
+    text: str | None = None,
+) -> Evidence:
     return Evidence(
         alias=alias,
         rank=int(alias[1:]),
-        chunk_id=f"chunk-{alias}",
+        chunk_id=chunk_id or f"chunk-{alias}",
         document_id=f"doc-{alias}",
         title="Gradient descent",
         section_path=["Optimization"],
         content_type="prose",
-        text="Gradient descent updates parameters in the direction that reduces loss.",
+        text=text or "Gradient descent updates parameters in the direction that reduces loss.",
         token_count=12,
         primary_subject="machine_learning",
         source_name="test-source",
@@ -162,7 +192,7 @@ def test_graph_rewrites_once_then_answers() -> None:
             _timeless(),
             first_assessment,
             RewrittenQuery(
-                query="gradient descent parameter update loss reducing direction",
+                query="How does gradient descent update parameters in a loss-reducing direction?",
                 reason="Add the missing optimization terminology.",
             ),
             _sufficient(),
@@ -181,8 +211,146 @@ def test_graph_rewrites_once_then_answers() -> None:
     assert result.retrieval_attempts == 2
     assert result.used_queries == [
         "How are the parameters changed?",
-        "gradient descent parameter update loss reducing direction",
+        "How does gradient descent update parameters in a loss-reducing direction?",
     ]
+
+
+def test_second_retrieval_keeps_first_round_evidence_and_reassigns_aliases() -> None:
+    first_assessment = EvidenceAssessment(
+        relevant=True,
+        sufficient=False,
+        selected_evidence_ids=["C1"],
+        missing_information=["A comparison passage is missing."],
+        reason="The first passage is useful but incomplete.",
+    )
+    merged_assessment = EvidenceAssessment(
+        relevant=True,
+        sufficient=True,
+        selected_evidence_ids=["C1", "C2"],
+        missing_information=[],
+        reason="The merged passages answer the question.",
+    )
+    model = FakeStructuredModel(
+        [
+            _timeless(),
+            first_assessment,
+            RewrittenQuery(
+                query="How do both pieces of evidence explain the update?",
+                reason="Retrieve the missing comparison.",
+            ),
+            merged_assessment,
+            GroundedAnswerDraft(
+                answer="The first and second passages jointly explain the update [C1][C2].",
+                citation_aliases=["C1", "C2"],
+            ),
+        ]
+    )
+    first = _evidence(chunk_id="first-round", text="Important first-round evidence.")
+    second = _evidence(chunk_id="second-round", text="Complementary second-round evidence.")
+    tool = FakeSearchTool([[first], [second]])
+    agent = build_rag_agent(model=model, search_tool=tool, today=_today)
+
+    result = agent.invoke(RAGRequest(question="How is the update explained?"))
+
+    assert result.status is RAGStatus.GROUNDED
+    assert [citation.chunk_id for citation in result.citations] == [
+        "first-round",
+        "second-round",
+    ]
+    assert tool.consolidations == [
+        ("How is the update explained?", ["first-round", "second-round"])
+    ]
+    second_grader_prompt = model.user_prompts[EvidenceAssessment][1]
+    assert "Important first-round evidence." in second_grader_prompt
+    assert "Complementary second-round evidence." in second_grader_prompt
+
+
+def test_retrieval_context_improves_search_without_expanding_answer_contract() -> None:
+    model = FakeStructuredModel(
+        [
+            _timeless(),
+            _sufficient(),
+            GroundedAnswerDraft(
+                answer="Averaging predictions lowers variance [C1].",
+                citation_aliases=["C1"],
+            ),
+        ]
+    )
+    retrieval_context = (
+        "Learning objective: random-forest variance reduction. "
+        "Search direction: bagging and feature sampling. "
+        "Question: Why does averaging predictions lower variance?"
+    )
+    tool = FakeSearchTool([[_evidence()]])
+    agent = build_rag_agent(model=model, search_tool=tool, today=_today)
+
+    result = agent.invoke(
+        RAGRequest(
+            question="Why does averaging predictions lower variance?",
+            retrieval_context=retrieval_context,
+        )
+    )
+
+    assert result.status is RAGStatus.GROUNDED
+    assert result.original_query == "Why does averaging predictions lower variance?"
+    assert result.final_query == retrieval_context
+    assert tool.queries == [retrieval_context]
+    grader_prompt = model.user_prompts[EvidenceAssessment][0]
+    assert "Why does averaging predictions lower variance?" in grader_prompt
+    assert retrieval_context in grader_prompt
+
+
+def test_overlong_metadata_rewrite_stops_safely_without_second_retrieval() -> None:
+    insufficient = EvidenceAssessment(
+        relevant=True,
+        sufficient=False,
+        selected_evidence_ids=["C1"],
+        missing_information=["A concise causal explanation is missing."],
+        reason="The passage is incomplete.",
+    )
+    garbage = " ".join(
+        [
+            "bagging variance",
+            "ISBN DOI publisher bibliography citation reference page number",
+            *("extra" for _ in range(220)),
+        ]
+    )
+    model = FakeStructuredModel(
+        [
+            _timeless(),
+            insufficient,
+            RewrittenQuery(query=garbage, reason="Attempt a broader search."),
+        ]
+    )
+    tool = FakeSearchTool([[_evidence()]])
+    agent = build_rag_agent(model=model, search_tool=tool, today=_today)
+
+    result = agent.invoke(RAGRequest(question="Why does bagging reduce variance?"))
+
+    assert result.status is RAGStatus.INSUFFICIENT_EVIDENCE
+    assert result.error_code is ErrorCode.INSUFFICIENT_COVERAGE
+    assert result.retrieval_attempts == 1
+    assert len(tool.queries) == 1
+    assert "query rewriter produced an overlong query" in result.missing_information
+
+
+def test_v2_prompts_keep_answer_scope_and_rewrite_bounded() -> None:
+    grader = load_prompt("evidence_grader_v2.txt")
+    rewriter = load_prompt("query_rewriter_v2.txt")
+
+    assert "only answer contract" in grader
+    assert "do not promote" in grader
+    assert "at most 300 characters" in rewriter
+    assert "Do not emit a keyword dump" in rewriter
+
+
+def test_metadata_keyword_rewrite_is_rejected_even_when_short() -> None:
+    reason = _unsafe_rewrite_reason(
+        "bagging variance ISBN DOI publisher bibliography",
+        previous_query="why does bagging reduce variance",
+    )
+
+    assert reason == "query rewriter produced a metadata keyword list"
 
 
 def test_current_question_with_unknown_dates_is_refused_after_one_rewrite() -> None:

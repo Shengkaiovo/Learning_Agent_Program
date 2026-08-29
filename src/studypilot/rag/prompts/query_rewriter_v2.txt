@@ -1,0 +1,29 @@
+Rewrite one retrieval query to find information genuinely missing for the explicit user question.
+
+Explicit user question (the only scope contract):
+{question}
+
+Previous retrieval query:
+{current_query}
+
+Temporal requirement:
+{temporal_requirement}
+
+Claimed missing information:
+{missing_information}
+
+Assessment reason:
+{assessment_reason}
+
+Rules:
+1. Preserve the explicit user's intent and scope. Do not turn auxiliary context or optional detail
+   into a new mandatory subquestion.
+2. Include only missing concepts necessary to answer the explicit question.
+3. Return one concise, standalone natural-language search sentence, at most 300 characters.
+4. Prefer terminology likely to occur in a textbook. Do not emit a keyword dump or enumerate
+   metadata terms such as ISBN, DOI, publisher, bibliography, citations, page numbers, or URLs.
+5. Preserve an explicit date or version exactly when the user supplied one.
+6. Do not invent a version, entity, formula, constraint, or requested level of detail.
+7. Do not answer the question.
+8. The query must be meaningfully different from the previous query.
+9. Return only the requested structured output.

@@ -46,14 +46,17 @@ class RAGRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     question: str = Field(min_length=1, max_length=4000)
+    retrieval_context: str | None = Field(default=None, min_length=1, max_length=4000)
     primary_subject: PrimarySubject | None = None
 
-    @field_validator("question")
+    @field_validator("question", "retrieval_context")
     @classmethod
-    def normalize_question(cls, value: str) -> str:
+    def normalize_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         normalized = " ".join(value.split())
         if not normalized:
-            raise ValueError("question must not be blank")
+            raise ValueError("text must not be blank")
         return normalized
 
 
@@ -121,7 +124,9 @@ class TemporalAssessment(BaseModel):
 
 
 class RewrittenQuery(BaseModel):
-    query: str = Field(min_length=1, max_length=1000)
+    # Keep parsing permissive enough that deterministic graph guards can classify
+    # overlong model output as a safe stopped rewrite instead of a pipeline failure.
+    query: str = Field(min_length=1, max_length=4000)
     reason: str
 
     @field_validator("query")

@@ -167,6 +167,9 @@ def test_study_persists_typed_rag_result_and_is_idempotent() -> None:
 
     assert first[1] == second[1] == _rag_result()
     assert len(rag.requests) == 1
+    assert rag.requests[0].question == "为什么要随机选择特征?"
+    assert rag.requests[0].retrieval_context is not None
+    assert "解释随机森林如何降低方差" in rag.requests[0].retrieval_context
     assert len(repository.events) == 1
     event = next(iter(repository.events.values()))
     assert event.event_type is SessionEventType.RAG_ANSWER

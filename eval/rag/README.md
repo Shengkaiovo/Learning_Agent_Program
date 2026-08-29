@@ -50,3 +50,59 @@ studypilot eval rag \
 
 Use offsets `0, 6, 12, 18, 24, 30` for six non-overlapping shards. Reports are not automatically
 merged yet; do not average shard percentages without weighting them by their applicable case counts.
+
+## Stability evaluation
+
+`studypilot_rag_stability_v1_cases.jsonl` is a small assistant-reviewed diagnostic set for
+repeated model-grader behavior. It contains the Stage 6 contextual random-forest false-negative
+reproduction, a frozen source-first bagging control, and a current-software refusal control.
+
+Run each frozen case three independent times:
+
+```bash
+studypilot eval rag-stability --repetitions 3
+```
+
+Run only the false-negative reproduction as a bounded paid check:
+
+```bash
+studypilot eval rag-stability --limit 1 --repetitions 3 \
+  --output-path data/processed/stage6_rag_stability_random_forest.json
+```
+
+The report preserves every `RAGResult` and aggregates status/error distributions, expected-outcome
+accuracy, per-case status and temporal consistency, known-source hits, failures, latency, and model
+usage. A later successful repetition does not overwrite an earlier refusal. This is a development
+stability diagnostic, not a statistically powered production reliability claim.
+
+## False-refusal remediation set
+
+`studypilot_rag_false_refusal_v1_cases.jsonl` preserves links to the four V2 machine-learning
+false-negative cases without editing the historical V2 file. Three questions are narrowed to what
+their audited source explicitly states; the fourth keeps the original model-shortlisting question
+to test cross-round evidence consolidation. A current LangGraph release question remains as the
+temporal refusal control.
+
+Run each case three independent times:
+
+```bash
+studypilot eval rag-stability \
+  --cases-path eval/rag/studypilot_rag_false_refusal_v1_cases.jsonl \
+  --repetitions 3 \
+  --output-path data/processed/stage3_rag_false_refusal_v1_stability.json
+```
+
+This run is accepted only if at least three of four answerable cases are stable grounded, the
+refusal control remains `3/3` insufficient evidence, citations resolve, and no more than one run
+fails. The command does not retry or replace a failed result.
+
+The 2026-08-29 controlled run failed this gate. Only three of twelve answerable runs were grounded,
+the refusal control remained correct `3/3`, and one answer run failed citation validation. The raw
+15-run report is retained at the ignored output path above. Cross-round consolidation passed its
+deterministic tests, but the live evidence grader still produced over-strict and internally
+contradictory sufficiency decisions; do not describe the false-refusal issue as resolved.
+
+The Stage 6 scope-boundary remediation keeps each case's explicit `question` separate from optional
+`retrieval_context`. The 2026-08-27 controlled run executed all three cases three times: both
+answerable cases were grounded `3/3`, the current-software case refused `3/3`, and all grounded runs
+hit their frozen known source. Detailed live outputs remain ignored under `data/processed/`.

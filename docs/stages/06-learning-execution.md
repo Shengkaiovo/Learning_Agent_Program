@@ -22,6 +22,9 @@ The tool supports five explicit commands:
 `study` stores the validated RAG status, answer, citations, temporal status, and query trace in
 PostgreSQL before returning it. A raised RAG error is also persisted as a typed failure event.
 
+The explicit learner question and retrieval context are separate fields. Plan objectives, resource
+queries, and learner background improve retrieval recall but do not expand the answer contract.
+
 ## PostgreSQL contract
 
 `learning_sessions` stores one bounded attempt. A partial unique index permits at most one
@@ -66,3 +69,11 @@ conda run -n studypilot ruff check .
 conda run -n studypilot ruff format --check .
 conda run -n studypilot mypy
 ```
+
+RAG grader stability is measured separately from transaction acceptance:
+
+```bash
+studypilot eval rag-stability --limit 1 --repetitions 3
+```
+
+The stability command is diagnostic and does not add hidden retries to normal learning answers.

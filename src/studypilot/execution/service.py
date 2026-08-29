@@ -77,7 +77,8 @@ class ExecutionService:
             result = await asyncio.to_thread(
                 self._rag_agent.invoke,
                 RAGRequest(
-                    question=contextual_query,
+                    question=question,
+                    retrieval_context=contextual_query,
                     primary_subject=_primary_subject(session.subject),
                 ),
             )
