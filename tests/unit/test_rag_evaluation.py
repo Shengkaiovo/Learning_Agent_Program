@@ -61,6 +61,7 @@ class _Agent:
 
     def invoke(self, request: RAGRequest) -> RAGResult:
         assert request.question
+        assert request.include_decision_trace is True
         return next(self._results)
 
 

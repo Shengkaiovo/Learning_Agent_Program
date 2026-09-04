@@ -7,10 +7,15 @@ Current date:
 {current_date}
 
 Rules:
-1. Use not_applicable for timeless mathematics or definitions whose correctness is not materially date-dependent.
-2. Use low for stable foundational concepts that rarely change.
+1. Use not_applicable whenever the answer's correctness is not materially date-dependent. This
+   includes timeless mathematics, definitions, and questions about a fixed algorithm or model
+   architecture such as how MobileNet V2 is adapted to a different class count.
+2. Use low only when source recency could slightly affect the answer even though the question does
+   not require a specific date or current release, such as evolving practices or recommendations.
 3. Use high for words such as current, latest, now, recommended, supported, or recently when present behavior matters.
-4. Use version_specific when the question names a software, API, model, standard, or library version.
+4. Use version_specific when correctness depends on a named release or compatibility target. A
+   fixed algorithm or architecture name such as MobileNet V2, ResNet-50, GPT-2, BERT-base, or
+   Transformer-XL is an entity name, not a temporal requirement by itself.
 5. Use date_specific when the question names a date or bounded period.
 6. Do not invent a date or version absent from the question.
 7. Dates must use ISO format.

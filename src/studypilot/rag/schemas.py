@@ -9,6 +9,15 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 PrimarySubject = Literal["machine_learning", "programming", "mathematics", "chemistry"]
 
 
+def _normalize_optional_search_query(value: str | None) -> str | None:
+    if value is None:
+        return None
+    normalized = " ".join(value.split())
+    if not normalized:
+        raise ValueError("search query must not be blank")
+    return normalized
+
+
 class TemporalSensitivity(StrEnum):
     NOT_APPLICABLE = "not_applicable"
     LOW = "low"
@@ -31,6 +40,31 @@ class RAGStatus(StrEnum):
     FAILED = "failed"
 
 
+class EvidenceSupportStatus(StrEnum):
+    SUPPORTED = "supported"
+    PARTIALLY_SUPPORTED = "partially_supported"
+    UNSUPPORTED = "unsupported"
+    CONFLICTING = "conflicting"
+
+
+class EvidenceDecision(StrEnum):
+    ANSWER = "answer"
+    SEARCH_MORE = "search_more"
+    REFUSE = "refuse"
+    SOURCE_CONFLICT = "source_conflict"
+
+
+class EvidenceRefusalReason(StrEnum):
+    NO_RESULTS = "no_results"
+    INSUFFICIENT_RELEVANCE = "insufficient_relevance"
+    INSUFFICIENT_COVERAGE = "insufficient_coverage"
+
+
+class ConsistencyVerdict(StrEnum):
+    PASS = "pass"
+    REVISE = "revise"
+
+
 class ErrorCode(StrEnum):
     NO_RESULTS = "NO_RESULTS"
     INSUFFICIENT_RELEVANCE = "INSUFFICIENT_RELEVANCE"
@@ -48,6 +82,7 @@ class RAGRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     retrieval_context: str | None = Field(default=None, min_length=1, max_length=4000)
     primary_subject: PrimarySubject | None = None
+    include_decision_trace: bool = False
 
     @field_validator("question", "retrieval_context")
     @classmethod
@@ -77,10 +112,6 @@ class Evidence(BaseModel):
     source_url: str | None = None
     dataset_revision: str | None = None
     dataset_downloaded_at: datetime | None = None
-    published_at: date | None = None
-    source_updated_at: date | None = None
-    software_name: str | None = None
-    software_version: str | None = None
     reranker_score: float | None = None
 
 
@@ -105,11 +136,46 @@ class TemporalRequirement(BaseModel):
     reason: str
 
 
-class EvidenceAssessment(BaseModel):
-    relevant: bool
-    sufficient: bool
+class AtomicEvidenceClaim(BaseModel):
+    claim_id: str = Field(pattern=r"^Q[1-4]$")
+    requirement: str = Field(min_length=1)
+    source_span: str = Field(min_length=1)
+    support_status: EvidenceSupportStatus
+    evidence_ids: list[str]
+    missing_information: list[str]
+    reason: str
+
+
+class EvidenceAnalysis(BaseModel):
+    claims: list[AtomicEvidenceClaim] = Field(min_length=1, max_length=4)
+    summary: str
+
+
+class EvidenceJudgment(BaseModel):
+    decision: EvidenceDecision
+    refusal_reason: EvidenceRefusalReason | None
     selected_evidence_ids: list[str]
     missing_information: list[str]
+    search_query: str | None = Field(default=None, min_length=1, max_length=4000)
+    reason: str
+
+    @field_validator("search_query")
+    @classmethod
+    def normalize_search_query(cls, value: str | None) -> str | None:
+        return _normalize_optional_search_query(value)
+
+    @model_validator(mode="after")
+    def validate_refusal_reason(self) -> EvidenceJudgment:
+        if self.decision is EvidenceDecision.REFUSE and self.refusal_reason is None:
+            raise ValueError("refuse decisions require a refusal_reason")
+        if self.decision is not EvidenceDecision.REFUSE and self.refusal_reason is not None:
+            raise ValueError("only refuse decisions may include a refusal_reason")
+        return self
+
+
+class EvidenceConsistencyReview(BaseModel):
+    verdict: ConsistencyVerdict
+    issues: list[str]
     reason: str
 
 
@@ -120,22 +186,13 @@ class TemporalAssessment(BaseModel):
     unknown_freshness_ids: list[str]
     conflicting_evidence_ids: list[str]
     freshness_notes: list[str]
+    search_query: str | None = Field(default=None, min_length=1, max_length=4000)
     reason: str
 
-
-class RewrittenQuery(BaseModel):
-    # Keep parsing permissive enough that deterministic graph guards can classify
-    # overlong model output as a safe stopped rewrite instead of a pipeline failure.
-    query: str = Field(min_length=1, max_length=4000)
-    reason: str
-
-    @field_validator("query")
+    @field_validator("search_query")
     @classmethod
-    def normalize_query(cls, value: str) -> str:
-        normalized = " ".join(value.split())
-        if not normalized:
-            raise ValueError("rewritten query must not be blank")
-        return normalized
+    def normalize_search_query(cls, value: str | None) -> str | None:
+        return _normalize_optional_search_query(value)
 
 
 class GroundedAnswerDraft(BaseModel):
@@ -151,6 +208,21 @@ class Citation(BaseModel):
     section_path: list[str]
 
 
+class AgentDecisionTrace(BaseModel):
+    agent: Literal[
+        "evidence_analyst",
+        "evidence_judge",
+        "consistency_critic",
+        "temporal_agent",
+    ]
+    retrieval_attempt: int = Field(ge=1)
+    judgment_revision: int = Field(ge=0)
+    decision: str = Field(min_length=1)
+    evidence_ids: list[str]
+    notes: list[str]
+    summary: str
+
+
 class RAGResult(BaseModel):
     status: RAGStatus
     answer: str | None
@@ -164,6 +236,7 @@ class RAGResult(BaseModel):
     answer_attempts: int = Field(ge=0)
     missing_information: list[str]
     error_code: ErrorCode | None
+    decision_trace: list[AgentDecisionTrace] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_status_payload(self) -> RAGResult:

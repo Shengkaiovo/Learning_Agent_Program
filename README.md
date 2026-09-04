@@ -17,8 +17,9 @@ track.
 - Milvus-native BGE-M3 Dense and BM25 retrieval, native RRF fusion, and local cross-encoder
   reranking, with authoritative chunk lookup in PostgreSQL.
 - A 30-query, 42-qrel StudyPilot development evaluation with four-system comparison.
-- A LangGraph Agentic RAG sub-agent with evidence grading, temporal grading, one bounded query
-  rewrite, citation validation, and evidence-insufficient refusal.
+- A LangGraph Agentic RAG sub-agent with separate Evidence Analyst, Evidence Judge, and Consistency
+  Critic roles; the Judge owns answer/search/refusal decisions, while code enforces bounded search,
+  temporal checks, citation validation, and explicit failure contracts.
 - A bounded parent ReAct graph with an explicit future intent-resolver interface, user-scoped
   long- and short-term memory, and PostgreSQL-backed checkpoint recovery.
 - Mem0 over the same normalized BGE-M3 embedder and a dedicated Milvus collection, with
@@ -146,7 +147,8 @@ The sub-agent always searches the local textbook corpus first. It returns a vali
 real chunk citations and a temporal status, or a structured refusal when relevance, coverage, or
 freshness is insufficient. The first version has no web-search fallback: a current or
 version-specific question is refused when the textbook evidence cannot establish the requested
-date or version. Use `--json` for the complete machine-readable result.
+date or version. Dataset revision and download time support reproducibility but are not treated as
+content publication dates. Use `--json` for the complete machine-readable result.
 
 ## Use the memory-aware Learning Agent
 

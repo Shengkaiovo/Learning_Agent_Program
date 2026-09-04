@@ -9,6 +9,8 @@ Temporal requirement:
 Selected evidence and metadata:
 {evidence}
 
+Additional searches available: {searches_remaining}
+
 Rules:
 1. Evaluate temporal validity separately from topical relevance.
 2. A recent dataset download date does not prove that source content is recent.
@@ -19,3 +21,8 @@ Rules:
 7. If passages describe incompatible versions, use conflicting.
 8. Use evidence aliases such as C1 in all evidence ID lists.
 9. For unknown_acceptable, list usable undated evidence in unknown_freshness_ids.
+10. If the status is insufficient and another search could obtain the necessary dated or versioned
+    evidence, provide one focused complete-sentence search_query. Otherwise leave it null.
+11. Never request another search when Additional searches available is zero.
+12. The status is your final temporal judgment. A search_query attached to valid,
+    unknown_acceptable, not_applicable, or conflicting is advisory only and will not be executed.

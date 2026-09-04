@@ -24,9 +24,6 @@ def format_evidence(evidence: Sequence[Evidence]) -> str:
             f"source_name: {item.source_name}",
             f"dataset_revision: {item.dataset_revision or 'unknown'}",
             f"dataset_downloaded_at: {item.dataset_downloaded_at or 'unknown'}",
-            f"published_at: {item.published_at or 'unknown'}",
-            f"source_updated_at: {item.source_updated_at or 'unknown'}",
-            f"software_version: {item.software_version or 'unknown'}",
         ]
         sections.append(
             "<evidence>\n"

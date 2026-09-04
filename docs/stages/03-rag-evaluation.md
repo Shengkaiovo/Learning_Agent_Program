@@ -155,5 +155,71 @@ grounded”，从而错误地把预期拒答题的 `failed` 算作正确行为�
 错误码为 `INVALID_CITATION`。
 
 结论：跨轮证据合并修复通过确定性测试，但本轮真实回答质量门槛失败，不能宣称误拒答问题
-已经关闭。下一步应将 Evidence Grader 改为“原子主张—证据蕴含”确定性聚合，避免让单次
-自由文本总体判断同时生成互相矛盾的理由和布尔状态；在此之前不再付费重跑。
+已经关闭。随后实现的 Evidence Gate v3 不再使用单次 `sufficient` 布尔判断：Evidence
+Analyst Agent 将明确问题拆成最多四项并分析证据，Evidence Judge Agent 自主裁决回答、继续
+检索、拒答或来源冲突，Consistency Critic 检查范围扩张和结论—理由矛盾并允许 Judge 修正
+一次。Python 只执行 Agent 动作和机械边界检查，不做证据充分性的语义聚合。该架构已经通过
+离线回归；后续付费冒烟和稳定性结果记录如下，历史失败指标只作为修复前基线保留。
+
+## Evidence Gate v3 冒烟验证：2026-09-04
+
+第一轮对五条 remediation 案例各运行一次且关闭答案 Judge，没有自动重试或替换结果。预期
+行为为 `3/5`，四条可回答题中 `2/4` grounded，拒答控制 `1/1`，管线失败 `2/5`。两个成功
+回答的引用可解析率和冻结来源命中率均为 `100%`。25 次模型调用共 61,403 Token。失败不是
+检索缺失：graph-autoencoder 因 Temporal Agent 在可接受状态附带查询而被机械契约拒绝，
+model-shortlisting 因 Analyst 使用语义等价但非逐字的问题片段而失败。
+
+修复后，程序不再用逐字包含关系裁决 Analyst 的语义范围，而由 Consistency Critic 负责；
+可回答的终止时效状态优先于附带搜索建议。评测请求新增受控 `decision_trace`，只保存枚举
+动作、轮次、证据编号、搜索动作和 Critic 问题，不保存模型自由文本理由。第二轮同样对五条
+各运行一次，预期行为 `5/5`、可回答题 `4/4` grounded、拒答控制 `1/1`、管线失败 `0/5`、
+引用可解析和冻结来源命中均为 `100%`。28 次模型调用共 69,303 Token，平均延迟 25.13 秒，
+P95 33.06 秒。
+
+第二轮唯一标签偏差是 MobileNet V2 的时效状态为 `unknown_acceptable`，而冻结标签要求
+`not_applicable`。追踪显示它已不再被判断成版本特定问题，而是被旧规则归入 `low`。将“答案
+不随日期变化的固定算法或架构问题”明确归为 `not_applicable` 后，仅对该案例进行一次独立
+验证：`1/1` grounded、时效标签正确、引用可解析且命中冻结来源，5 次模型调用共 12,885
+Token。该定向结果不替换五案例冒烟分布，也不能证明重复稳定性；下一门槛仍是冻结五案例
+各运行三次。
+
+## Evidence Gate v3 正式稳定性评测：2026-09-04
+
+修复后的冻结五案例各独立运行三次，共 15 次真实 Qwen Agentic RAG。命令未启用答案 Judge，
+也没有自动重试、替换失败结果或用后续成功覆盖前序运行。预先定义的验收门为：至少三条可
+回答案例稳定 `3/3` grounded、拒答控制 `3/3`、引用可解析且管线失败不超过一次。
+
+| 案例 | 三轮状态 | 三轮时效状态 | 冻结来源命中 |
+|---|---|---|---:|
+| Experience replay | `grounded 3/3` | `not_applicable 3/3` | 100% |
+| Graph autoencoder | `grounded 3/3` | `not_applicable 3/3` | 100% |
+| MobileNet V2 | `grounded 3/3` | `not_applicable 3/3` | 100% |
+| Model shortlisting | `grounded 3/3` | `not_applicable 3/3` | 100% |
+| LangGraph 拒答控制 | `insufficient_evidence 3/3` | `insufficient 3/3` | 不适用 |
+
+聚合结果：预期行为 `15/15`，可回答题 grounded `12/12`，拒答控制 `3/3`，管线失败
+`0/15`，状态一致率和时效状态一致率均为 `100%`。十二个 grounded 运行的引用全部可在
+PostgreSQL 解析且全部命中各自冻结来源；十五个运行的时效标签全部符合案例约束。十二个
+回答运行均只检索一次，三次拒答控制均由 Evidence Judge 选择第二轮检索后拒答。没有运行
+触发 Critic 修正，因此该分支只有离线 Fake 模型回归证据。
+
+本轮共 81 次模型调用、203,126 Token，平均每次运行 13,541.73 Token；平均延迟 22.42 秒，
+P95 31.23 秒。该结果通过当前 false-refusal remediation gate，说明四条历史困难案例在这组三
+次重复中均稳定恢复，同时没有破坏当前软件问题的拒答控制。它仍只是五条 assistant-reviewed
+开发案例，不是整体 RAG 准确率；未启用答案 Judge、没有独立人工盲审，也没有重新运行完整
+36 条 V2，因此不能外推为生产可靠性或宣称所有误拒答问题已经解决。
+
+## Agent-owned 拒答原因冒烟验证：2026-09-04
+
+删除无可靠来源的逐文档发布时间与软件版本字段，并要求 Evidence Judge 在拒答时结构化选择
+`no_results`、`insufficient_relevance` 或 `insufficient_coverage` 后，使用真实 Qwen 分别运行
+一条可回答案例和一条拒答控制。两次运行均关闭答案 Judge，没有自动重试或结果替换。
+
+- Experience replay：`grounded`，时效状态 `not_applicable`，一次检索和一次回答；引用可解析
+  且命中冻结来源。5 次模型调用共 11,932 Token，延迟 22.31 秒。
+- 当前 LangGraph 版本问题：`insufficient_evidence`，Evidence Judge 选择 `refuse`，Critic
+  选择 `pass`，结构化原因成功映射为 `INSUFFICIENT_RELEVANCE`；一次检索、零次回答。4 次
+  模型调用共 9,402 Token，延迟 20.72 秒。
+
+本次两条冒烟预期行为均正确且管线失败为零，证明真实模型可以生成新 `refusal_reason` Schema；
+它只验证接口兼容与关键分支，不替代上方 `5 x 3` 稳定性评测，也没有评估最终回答语义质量。

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from statistics import mean, median
@@ -138,6 +139,15 @@ class EvaluationChunkRepository(Protocol):
     def fetch(self, chunk_ids: Sequence[str]) -> dict[str, ChunkRecord]: ...
 
 
+@dataclass(frozen=True)
+class _RunSlices:
+    refusal_ids: set[str]
+    answerable: list[RAGCaseRun]
+    refusals: list[RAGCaseRun]
+    grounded: list[RAGCaseRun]
+    refused: list[RAGCaseRun]
+
+
 def load_rag_cases(path: Path) -> list[RAGEvaluationCase]:
     cases: list[RAGEvaluationCase] = []
     seen: set[str] = set()
@@ -184,6 +194,7 @@ def evaluate_rag(
                 question=case.question,
                 retrieval_context=case.retrieval_context,
                 primary_subject=case.primary_subject,
+                include_decision_trace=True,
             )
         )
         latency_ms = (perf_counter() - started) * 1000
@@ -359,16 +370,7 @@ def _aggregate_metrics(
 ) -> dict[str, float]:
     if not runs:
         return {}
-    answerable_ids = {
-        case.case_id for case in cases if case.expected_outcome is ExpectedOutcome.GROUNDED
-    }
-    refusal_ids = {
-        case.case_id for case in cases if case.expected_outcome is ExpectedOutcome.REFUSE
-    }
-    answerable = [run for run in runs if run.case_id in answerable_ids]
-    refusals = [run for run in runs if run.case_id in refusal_ids]
-    grounded = [run for run in runs if run.result.status is RAGStatus.GROUNDED]
-    refused = [run for run in runs if run.result.status is RAGStatus.INSUFFICIENT_EVIDENCE]
+    slices = _slice_runs(cases, runs)
     judged = [run.judge for run in runs if run.judge is not None]
     temporal = [
         run.checks.temporal_status_correct
@@ -376,11 +378,13 @@ def _aggregate_metrics(
         if run.checks.temporal_status_correct is not None
     ]
     known_hits = [
-        run.checks.known_source_hit for run in answerable if run.checks.known_source_hit is not None
+        run.checks.known_source_hit
+        for run in slices.answerable
+        if run.checks.known_source_hit is not None
     ]
     resolvable = [
         run.checks.citations_resolvable
-        for run in grounded
+        for run in slices.grounded
         if run.checks.citations_resolvable is not None
     ]
     latencies = sorted(run.latency_ms for run in runs)
@@ -395,18 +399,20 @@ def _aggregate_metrics(
         "latency_ms_p50": median(latencies),
         "latency_ms_p95": _percentile(latencies, 0.95),
     }
-    if answerable:
+    if slices.answerable:
         metrics["answerable_grounded_rate"] = _rate(
-            sum(run.result.status is RAGStatus.GROUNDED for run in answerable), len(answerable)
+            sum(run.result.status is RAGStatus.GROUNDED for run in slices.answerable),
+            len(slices.answerable),
         )
-    if refusals:
+    if slices.refusals:
         metrics["refusal_recall"] = _rate(
-            sum(run.result.status is RAGStatus.INSUFFICIENT_EVIDENCE for run in refusals),
-            len(refusals),
+            sum(run.result.status is RAGStatus.INSUFFICIENT_EVIDENCE for run in slices.refusals),
+            len(slices.refusals),
         )
-    if refused:
+    if slices.refused:
         metrics["refusal_precision"] = _rate(
-            sum(run.case_id in refusal_ids for run in refused), len(refused)
+            sum(run.case_id in slices.refusal_ids for run in slices.refused),
+            len(slices.refused),
         )
     if resolvable:
         metrics["citation_resolvable_rate"] = _bool_mean(resolvable)
@@ -424,17 +430,7 @@ def _aggregate_metrics(
                 "judge_reference_alignment_mean": mean(item.reference_alignment for item in judged),
             }
         )
-    usage_rows = [run.usage for run in runs if run.usage is not None]
-    if usage_rows:
-        metrics.update(
-            {
-                "model_calls_total": float(sum(row.calls for row in usage_rows)),
-                "prompt_tokens_total": float(sum(row.prompt_tokens for row in usage_rows)),
-                "completion_tokens_total": float(sum(row.completion_tokens for row in usage_rows)),
-                "tokens_total": float(sum(row.total_tokens for row in usage_rows)),
-                "tokens_mean_per_case": mean(row.total_tokens for row in usage_rows),
-            }
-        )
+    metrics.update(_usage_metrics(runs, mean_key="tokens_mean_per_case"))
     return metrics
 
 
@@ -445,16 +441,11 @@ def _aggregate_stability_metrics(
 ) -> dict[str, float]:
     if not runs:
         return {}
-    answerable_ids = {
-        case.case_id for case in cases if case.expected_outcome is ExpectedOutcome.GROUNDED
-    }
-    refusal_ids = {
-        case.case_id for case in cases if case.expected_outcome is ExpectedOutcome.REFUSE
-    }
-    answerable = [run for run in runs if run.case_id in answerable_ids]
-    refusals = [run for run in runs if run.case_id in refusal_ids]
+    slices = _slice_runs(cases, runs)
     known_hits = [
-        run.checks.known_source_hit for run in answerable if run.checks.known_source_hit is not None
+        run.checks.known_source_hit
+        for run in slices.answerable
+        if run.checks.known_source_hit is not None
     ]
     latencies = sorted(run.latency_ms for run in runs)
     metrics = {
@@ -472,30 +463,56 @@ def _aggregate_stability_metrics(
         "latency_ms_mean": mean(latencies),
         "latency_ms_p95": _percentile(latencies, 0.95),
     }
-    if answerable:
+    if slices.answerable:
         metrics["answerable_grounded_rate"] = _rate(
-            sum(run.result.status is RAGStatus.GROUNDED for run in answerable),
-            len(answerable),
+            sum(run.result.status is RAGStatus.GROUNDED for run in slices.answerable),
+            len(slices.answerable),
         )
-    if refusals:
+    if slices.refusals:
         metrics["refusal_recall"] = _rate(
-            sum(run.result.status is RAGStatus.INSUFFICIENT_EVIDENCE for run in refusals),
-            len(refusals),
+            sum(run.result.status is RAGStatus.INSUFFICIENT_EVIDENCE for run in slices.refusals),
+            len(slices.refusals),
         )
     if known_hits:
         metrics["known_source_hit_rate"] = _bool_mean(known_hits)
-    usage_rows = [run.usage for run in runs if run.usage is not None]
-    if usage_rows:
-        metrics.update(
-            {
-                "model_calls_total": float(sum(row.calls for row in usage_rows)),
-                "prompt_tokens_total": float(sum(row.prompt_tokens for row in usage_rows)),
-                "completion_tokens_total": float(sum(row.completion_tokens for row in usage_rows)),
-                "tokens_total": float(sum(row.total_tokens for row in usage_rows)),
-                "tokens_mean_per_run": mean(row.total_tokens for row in usage_rows),
-            }
-        )
+    metrics.update(_usage_metrics(runs, mean_key="tokens_mean_per_run"))
     return metrics
+
+
+def _slice_runs(
+    cases: Sequence[RAGEvaluationCase],
+    runs: Sequence[RAGCaseRun],
+) -> _RunSlices:
+    answerable_ids = {
+        case.case_id for case in cases if case.expected_outcome is ExpectedOutcome.GROUNDED
+    }
+    refusal_ids = {
+        case.case_id for case in cases if case.expected_outcome is ExpectedOutcome.REFUSE
+    }
+    return _RunSlices(
+        refusal_ids=refusal_ids,
+        answerable=[run for run in runs if run.case_id in answerable_ids],
+        refusals=[run for run in runs if run.case_id in refusal_ids],
+        grounded=[run for run in runs if run.result.status is RAGStatus.GROUNDED],
+        refused=[run for run in runs if run.result.status is RAGStatus.INSUFFICIENT_EVIDENCE],
+    )
+
+
+def _usage_metrics(
+    runs: Sequence[RAGCaseRun],
+    *,
+    mean_key: str,
+) -> dict[str, float]:
+    usage_rows = [run.usage for run in runs if run.usage is not None]
+    if not usage_rows:
+        return {}
+    return {
+        "model_calls_total": float(sum(row.calls for row in usage_rows)),
+        "prompt_tokens_total": float(sum(row.prompt_tokens for row in usage_rows)),
+        "completion_tokens_total": float(sum(row.completion_tokens for row in usage_rows)),
+        "tokens_total": float(sum(row.total_tokens for row in usage_rows)),
+        mean_key: mean(row.total_tokens for row in usage_rows),
+    }
 
 
 def _total_usage(providers: Sequence[ModelUsageProvider]) -> ModelUsage:

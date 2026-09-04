@@ -102,6 +102,30 @@ the refusal control remained correct `3/3`, and one answer run failed citation v
 deterministic tests, but the live evidence grader still produced over-strict and internally
 contradictory sufficiency decisions; do not describe the false-refusal issue as resolved.
 
+Evidence Gate v3 subsequently replaced that single sufficiency output with an Evidence Analyst
+Agent, an Evidence Judge Agent that owns answer/search/refusal decisions, and a Consistency Critic
+that can return one inconsistent or scope-expanded decision for revision. Code enforces only
+mechanical contracts and bounded loops. This implementation has offline regression coverage but no
+new paid stability result yet, so the failed 2026-08-29 distribution above remains the live baseline.
+Evaluation requests enable a bounded structured `decision_trace` containing only Agent decisions,
+evidence aliases, search actions, Critic issues, and fixed summaries. Model-generated free-text
+rationales are excluded so hidden reasoning is not retained. Tracing is disabled for ordinary RAG
+requests.
+
+On 2026-09-04, the first one-pass five-case v3 smoke exposed two over-strict mechanical failures.
+After contract repair, a second independent one-pass smoke produced `5/5` expected outcomes,
+`4/4` grounded answerable cases, a correct refusal control, no pipeline failures, and fully
+resolvable known-source citations. A separate MobileNet-only check then confirmed the refined
+`not_applicable` temporal rule. These are smoke checks, not repeated stability evidence; retain the
+existing `5 cases x 3 repetitions` gate before claiming the false-refusal issue resolved.
+
+The frozen `5 x 3` gate was then run on 2026-09-04 and passed: all four answerable cases were
+grounded `3/3`, the current-LangGraph refusal control remained insufficient `3/3`, all twelve
+grounded runs had resolvable citations and hit their frozen source, temporal outcomes matched all
+15 cases, and no pipeline failures occurred. The run used 81 model calls and 203,126 tokens without
+an answer Judge. This closes the versioned remediation gate only; it does not replace the full V2
+evaluation or establish production accuracy.
+
 The Stage 6 scope-boundary remediation keeps each case's explicit `question` separate from optional
 `retrieval_context`. The 2026-08-27 controlled run executed all three cases three times: both
 answerable cases were grounded `3/3`, the current-software case refused `3/3`, and all grounded runs

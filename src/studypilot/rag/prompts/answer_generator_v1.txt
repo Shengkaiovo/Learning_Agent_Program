@@ -9,6 +9,12 @@ Temporal status:
 Evidence:
 {evidence}
 
+Evidence Analyst report:
+{evidence_analysis}
+
+Evidence Judge decision:
+{evidence_judgment}
+
 Previous citation validation error:
 {citation_error}
 

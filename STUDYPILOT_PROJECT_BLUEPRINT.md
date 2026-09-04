@@ -629,7 +629,9 @@ select_goal
 select_concept
 assess_prior_knowledge
 retrieve_material
-assess_evidence
+analyze_evidence
+judge_evidence
+review_judgment
 choose_teaching_strategy
 teach_concept
 generate_check_question
@@ -657,10 +659,15 @@ select_concept
   ↓
 retrieve_material
   ↓
-assess_evidence
-  ├── 不足且未超限 → rewrite_query → retrieve_material
-  ├── 不足且已超限 → refuse / request_material → END
-  └── 充分
+analyze_evidence
+  ↓
+judge_evidence
+  ↓
+review_judgment
+  ├── 需修正且未超限 → revise_judgment → review_judgment
+  ├── Judge 选择继续检索 → retrieve_material
+  ├── Judge 选择拒答或来源冲突 → END
+  └── Judge 选择回答
         ↓
 choose_teaching_strategy
   ↓
@@ -681,7 +688,8 @@ diagnose_gap
                    END
 ```
 
-必须限制检索和补救循环次数。
+证据是否足够由 Evidence Judge Agent 进行语义判断，Consistency Critic 负责检查范围扩张和
+结论矛盾；程序只执行 Agent 动作并限制检索、裁决修正和补救循环次数。
 
 ### 11.5 Checkpoint
 
@@ -1071,7 +1079,7 @@ studypilot eval report --run-id <id>
 - 最多两次检索（一次查询改写）和两次回答生成（一次引用修复）。
 - 引用验证。
 - 证据不足拒答。
-- 文献时效性、版本适配性和冲突评估。
+- 面向静态教材的时效适用性、正文明确版本和冲突评估；不推测缺失的发布日期。
 - 第一版只使用本地教材；需要最新或特定版本但证据无法验证时拒答，不使用 Web fallback。
 - 回答质量、引用和拒答评测。
 
@@ -1088,7 +1096,7 @@ studypilot eval report --run-id <id>
 - Prompt只包含允许的Chunk。
 - 结构化输出错误处理。
 - 无证据不进入正常教学路径。
-- 时效信息缺失、过期或冲突时走有界改写或拒答。
+- 当前或版本问题无法由教材正文核验、或者证据冲突时，走有界改写或拒答。
 - 非法引用只允许修复一次，仍失败则不输出回答。
 - Fake LLM下测试不产生费用。
 
